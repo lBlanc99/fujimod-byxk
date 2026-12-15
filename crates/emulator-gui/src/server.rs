@@ -73,48 +73,7 @@ impl Releases {
     }
 }
 
-/// XF16-80 aperture ring stops: 0 = A, 1 = F4 … 16 = F22 (1/3-stop steps).
-const APERTURE_RING_ID: &str = "aperture_ring";
 const POWER_SWITCH_ID: &str = "power_switch";
-const APERTURE_RING_STOPS: &[&str] = &[
-    "A", "F4", "F4.5", "F5", "F5.6", "F6.4", "F7.1", "F8", "F9", "F10", "F11", "F13", "F14", "F16",
-    "F18", "F20", "F22",
-];
-
-fn aperture_ring_index(position: &str) -> Result<u16, String> {
-    let normalized = position.trim().to_ascii_uppercase();
-    APERTURE_RING_STOPS
-        .iter()
-        .position(|stop| *stop == normalized || (*stop == "A" && normalized == "AUTO"))
-        .map(|idx| idx as u16)
-        .ok_or_else(|| format!("unknown aperture ring position '{position}'"))
-}
-
-fn aperture_ring_control() -> fujimod_emulator_session::contact_driver::ControlInput {
-    use fujimod_emulator_session::contact_driver::{ControlChoice, ControlInput};
-    ControlInput {
-        id: APERTURE_RING_ID.to_owned(),
-        label: "Aperture".to_owned(),
-        kind: "dial".to_owned(),
-        supported: true,
-        unavailable: None,
-        positions: Some(
-            APERTURE_RING_STOPS
-                .iter()
-                .map(|stop| ControlChoice {
-                    id: (*stop).to_owned(),
-                    label: (*stop).to_owned(),
-                })
-                .collect(),
-        ),
-        initial: Some("A".to_owned()),
-        power_on_position: None,
-        relative: None,
-        width: None,
-        height: None,
-        stages: None,
-    }
-}
 
 fn power_switch_control() -> fujimod_emulator_session::contact_driver::ControlInput {
     use fujimod_emulator_session::contact_driver::{ControlChoice, ControlInput};
@@ -155,14 +114,6 @@ pub trait Run {
     fn settle(&mut self) -> Result<(), String>;
     /// LCD images shown since the last call.
     fn frames(&mut self) -> Result<Vec<Frame>, String>;
-    /// Whether this body exposes a lens aperture ring over its host input handle.
-    fn has_aperture_ring(&self) -> bool {
-        false
-    }
-    /// Set the lens aperture ring index (0 = A, 1 = F4 … 16 = F22).
-    fn set_aperture_ring(&mut self, _ring: u16) -> Result<(), String> {
-        Err("aperture ring is not supported on this body".to_owned())
-    }
     /// Whether this body exposes an XP4 power-controller ON/OFF switch.
     fn has_xp4_power_switch(&self) -> bool {
         false
@@ -240,9 +191,9 @@ impl Room {
             pending_releases: Vec::new(),
             releases: Releases::default(),
             min_press_ticks: 0,
+            pending_positions: BTreeMap::new(),
             pace: None,
             real_time: None,
-            aperture_ring: "A".to_owned(),
             power_switch_on: true,
         };
         while viewer.joining.is_empty() {
@@ -416,11 +367,12 @@ pub struct Viewer {
     releases: Releases,
     /// [`MIN_PRESS_MS`] in guest ticks.
     min_press_ticks: u64,
+    /// Dial/switch positions saved across a power cycle, applied once the
+    /// rebooted session connects its physical controls.
+    pending_positions: BTreeMap<String, String>,
     pace: Option<Pace>,
     /// Wall time and guest tick from which a real-time run is held to the clock.
     real_time: Option<(Instant, u64)>,
-    /// Current synthetic lens aperture ring stop ("A", "F4".."F22") when supported.
-    aperture_ring: String,
     /// Current XP4 power switch position (`true` = ON, `false` = OFF).
     power_switch_on: bool,
 }
@@ -569,6 +521,11 @@ impl Viewer {
         for control in std::mem::take(&mut self.pending_releases) {
             run.session_mut().contact_input(&control, None, true)?;
         }
+        if !self.pending_positions.is_empty() && run.session().control_state().is_ok() {
+            for (id, pos) in std::mem::take(&mut self.pending_positions) {
+                let _ = run.session_mut().set_position(&id, &pos);
+            }
+        }
         self.publish_state(run);
         Ok(())
     }
@@ -697,18 +654,6 @@ impl Viewer {
         let Ok(mut state) = session.control_state() else {
             return;
         };
-        if run.has_aperture_ring() {
-            if !state
-                .inputs
-                .iter()
-                .any(|input| input.id == APERTURE_RING_ID)
-            {
-                state.inputs.push(aperture_ring_control());
-            }
-            state
-                .positions
-                .insert(APERTURE_RING_ID.to_owned(), self.aperture_ring.clone());
-        }
         if run.has_xp4_power_switch() {
             if let Some(existing) = state
                 .inputs
@@ -810,14 +755,6 @@ impl Viewer {
         match action {
             "boot" => {
                 let mut state = run.session().control_state()?;
-                if run.has_aperture_ring()
-                    && !state
-                        .inputs
-                        .iter()
-                        .any(|input| input.id == APERTURE_RING_ID)
-                {
-                    state.inputs.push(aperture_ring_control());
-                }
                 if run.has_xp4_power_switch() {
                     if let Some(existing) = state
                         .inputs
@@ -867,12 +804,6 @@ impl Viewer {
             "set_position" => {
                 let id = string(&args, "id")?;
                 let position = string(&args, "position")?;
-                if id == APERTURE_RING_ID && run.has_aperture_ring() {
-                    let idx = aperture_ring_index(position)?;
-                    run.set_aperture_ring(idx)?;
-                    self.aperture_ring = APERTURE_RING_STOPS[idx as usize].to_owned();
-                    return Ok(Value::Null);
-                }
                 if id == POWER_SWITCH_ID && run.has_xp4_power_switch() {
                     let on = match position {
                         "ON" => true,
@@ -887,6 +818,7 @@ impl Viewer {
                     self.power_switch_on = on;
                     return Ok(Value::Null);
                 }
+                self.pending_positions.remove(id);
                 run.session_mut().set_position(id, position)?;
                 Ok(Value::Null)
             }
@@ -942,25 +874,17 @@ impl Viewer {
             .control_state()
             .ok()
             .map(|state| state.positions);
-        let saved_aperture = self.aperture_ring.clone();
         run.power_cycle()?;
         self.holds.clear();
         self.pending_releases.clear();
+        self.pending_positions.clear();
         self.pace = None;
         self.real_time = None;
         self.power_switch_on = true;
-        if run.has_aperture_ring()
-            && let Ok(idx) = aperture_ring_index(&saved_aperture)
-            && run.set_aperture_ring(idx).is_ok()
-        {
-            self.aperture_ring = saved_aperture;
-        } else {
-            self.aperture_ring = APERTURE_RING_STOPS[0].to_owned();
-        }
         if let Some(positions) = saved_positions {
             for (id, pos) in positions {
-                if id != POWER_SWITCH_ID && id != APERTURE_RING_ID {
-                    let _ = run.session_mut().set_position(&id, &pos);
+                if id != POWER_SWITCH_ID && run.session_mut().set_position(&id, &pos).is_err() {
+                    self.pending_positions.insert(id, pos);
                 }
             }
         }
