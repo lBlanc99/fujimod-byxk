@@ -1118,7 +1118,8 @@
       "ready_connection_id": "xt3-lens-ready",
       "lens_part_id": "xf16-80-lens",
       "mounted": true,
-      "miso_high": true
+      "miso_high": false,
+      "supply_data_only": true
     }
   },
   "storage_slots": [
