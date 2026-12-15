@@ -50,7 +50,7 @@
           0,
           0,
           0,
-          0,
+          96,
           0,
           0,
           0,
@@ -191,6 +191,12 @@
             "port": 15,
             "pin": 1,
             "line": 166,
+            "active_high": true
+          },
+          {
+            "port": 0,
+            "pin": 11,
+            "line": 162,
             "active_high": true
           }
         ]
