@@ -50,7 +50,7 @@ export function otherScreens(body: string): OtherScreen[] {
 }
 
 /** Bodies whose hand-arranged panel also places controls the session does not wire. */
-const SHOWS_UNWIRED: ReadonlySet<string> = new Set(['xh2', 'xs20', 'xt30ii']);
+const SHOWS_UNWIRED: ReadonlySet<string> = new Set(['xh2', 'xs20', 'xt3', 'xt30ii']);
 
 /**
  * Build the panel from the native session's own input catalog: the body's
