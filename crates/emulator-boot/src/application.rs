@@ -1038,7 +1038,9 @@ pub fn open(resolved: &ResolvedConfiguration, startup: Startup) -> Result<Starte
                 [fujimod_emulator_cpu::Model::CortexA7],
             )?;
             let registers = match &rom_boot {
-                Some((rom_base, _, _)) => vec![vec![(Register::Pc, *rom_base)]; body.soc.processors.len()],
+                Some((rom_base, _, _)) => {
+                    vec![vec![(Register::Pc, *rom_base)]; body.soc.processors.len()]
+                }
                 None => registers,
             };
             let files = files.into_iter().collect::<Vec<_>>();
@@ -1446,7 +1448,9 @@ fn xp4_session(
             (base < rom_region.base + rom_size as u64 && end > rom_region.base)
                 || (base < sram_region.base + sram_size as u64 && end > sram_region.base)
         };
-        execution.ram.retain(|r| !overlaps_rom_or_sram(r.base, r.size));
+        execution
+            .ram
+            .retain(|r| !overlaps_rom_or_sram(r.base, r.size));
         execution.ram.push(fujimod_emulator::board::factory::Ram {
             base: rom_region.base,
             size: rom_size,
@@ -1618,7 +1622,12 @@ fn apply_xp4_rom_boot(
         .blocks
         .iter()
         .find(|block| block.id == facts.boot_strap.block_id)
-        .ok_or_else(|| format!("XP4 SoC declares no boot strap block {}", facts.boot_strap.block_id))?;
+        .ok_or_else(|| {
+            format!(
+                "XP4 SoC declares no boot strap block {}",
+                facts.boot_strap.block_id
+            )
+        })?;
 
     if let Some(regions) = definition
         .get_mut("memory_regions")
@@ -2091,12 +2100,14 @@ mod tests {
         let resolved = ResolvedConfiguration::bundled("xt3-511").unwrap();
         let catalog = fujimod_catalog::reference::ReferenceCatalog::bundled().unwrap();
         let facts = catalog.rom_start("xt3-511").unwrap();
-        let registers = vec![vec![(Register::Pc, 0xfff0_0000)]; resolved.reference.soc.processors.len()];
+        let registers =
+            vec![vec![(Register::Pc, 0xfff0_0000)]; resolved.reference.soc.processors.len()];
         let mut definition = xp4::catalog::definition(&resolved, registers, &[]).unwrap();
         apply_xp4_rom_boot(&mut definition, &resolved, facts, None).unwrap();
         let parsed: xp4::Definition = serde_json::from_value(definition).unwrap();
         assert!(parsed.storage_mapped_read.is_some());
-        let registers = vec![vec![(Register::Pc, 0xfff0_0000)]; resolved.reference.soc.processors.len()];
+        let registers =
+            vec![vec![(Register::Pc, 0xfff0_0000)]; resolved.reference.soc.processors.len()];
         let (mut session, _) = xp4_session(
             &resolved,
             Xp4Inputs {

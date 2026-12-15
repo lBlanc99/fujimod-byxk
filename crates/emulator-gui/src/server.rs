@@ -77,8 +77,8 @@ impl Releases {
 const APERTURE_RING_ID: &str = "aperture_ring";
 const POWER_SWITCH_ID: &str = "power_switch";
 const APERTURE_RING_STOPS: &[&str] = &[
-    "A", "F4", "F4.5", "F5", "F5.6", "F6.4", "F7.1", "F8", "F9", "F10", "F11", "F13", "F14",
-    "F16", "F18", "F20", "F22",
+    "A", "F4", "F4.5", "F5", "F5.6", "F6.4", "F7.1", "F8", "F9", "F10", "F11", "F13", "F14", "F16",
+    "F18", "F20", "F22",
 ];
 
 fn aperture_ring_index(position: &str) -> Result<u16, String> {
@@ -698,7 +698,11 @@ impl Viewer {
             return;
         };
         if run.has_aperture_ring() {
-            if !state.inputs.iter().any(|input| input.id == APERTURE_RING_ID) {
+            if !state
+                .inputs
+                .iter()
+                .any(|input| input.id == APERTURE_RING_ID)
+            {
                 state.inputs.push(aperture_ring_control());
             }
             state
@@ -807,7 +811,10 @@ impl Viewer {
             "boot" => {
                 let mut state = run.session().control_state()?;
                 if run.has_aperture_ring()
-                    && !state.inputs.iter().any(|input| input.id == APERTURE_RING_ID)
+                    && !state
+                        .inputs
+                        .iter()
+                        .any(|input| input.id == APERTURE_RING_ID)
                 {
                     state.inputs.push(aperture_ring_control());
                 }
