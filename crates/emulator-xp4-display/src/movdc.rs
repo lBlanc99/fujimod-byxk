@@ -653,6 +653,26 @@ mod tests {
         assert_eq!(experiment(0x1000, false), experiment(0x987654, true));
     }
     #[test]
+    fn clearing_run_bit_finishes_frame_in_progress_and_stops() {
+        let (mut d, mut h) = setup(0x1000, 0x10030002);
+        assert_eq!(d.next_deadline(13), Some(33));
+        // Clearing +04 while +d4 bit 28 remains set lets the frame in progress
+        // finish (output, status bit 0, interrupt) and starts no next frame.
+        put(&mut d, &mut h, 0x1000, 4, 0);
+        assert_eq!(d.next_deadline(13), Some(33));
+        h.now = 33;
+        d.advance(&mut Cx::new(&mut h, 0, 0x1000, 0));
+        assert_eq!(d.state.frames, 1);
+        assert!(d.state.pending);
+        assert!(h.irqs.contains(&(33, 108, true)));
+        assert_eq!(d.next_deadline(33), None);
+        put(&mut d, &mut h, 0x1000, 0xdc, 1);
+        assert!(!d.state.pending);
+        h.now = 100;
+        d.advance(&mut Cx::new(&mut h, 0, 0x1000, 0));
+        assert_eq!(d.state.frames, 1);
+    }
+    #[test]
     fn horizontal_transfer_exponent_and_selector_preserve_packed_rows() {
         for exponent in 0..6 {
             let (mut d, mut h) = setup(0, 0x10030002);
