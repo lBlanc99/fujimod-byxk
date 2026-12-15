@@ -405,6 +405,13 @@ impl fujimod_emulator_devices::capability::LensApertureRing for LensLink {
         }
         state.lens.set_aperture_ring(f_tenths)
     }
+    fn aperture_ring_stops(&self) -> Option<Vec<u16>> {
+        let state = self.lock().ok()?;
+        state
+            .config
+            .mounted
+            .then(|| state.lens.aperture_ring_stops())
+    }
 }
 
 impl fujimod_emulator_devices::capability::LensZoomRing for LensLink {
