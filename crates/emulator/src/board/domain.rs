@@ -828,6 +828,10 @@ pub(super) trait Side: Proxy {
     fn host_scene(&self) -> Option<fujimod_emulator_devices::HostSceneSlot> {
         None
     }
+    /// Whether the host's consumer wants `output`'s next presented frame.
+    fn scanout_requested(&self, _output: usize) -> bool {
+        false
+    }
     fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String>;
     /// The guest clock the domain must reach before this service.
     fn board_clock(&self) -> fujimod_emulator_cpu::Clock;
@@ -856,6 +860,9 @@ impl Side for Services<'_> {
     }
     fn host_scene(&self) -> Option<fujimod_emulator_devices::HostSceneSlot> {
         Host::host_scene(self)
+    }
+    fn scanout_requested(&self, output: usize) -> bool {
+        Host::scanout_requested(self, output)
     }
     fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
         Host::ram_read(self, address, out)
@@ -1602,6 +1609,14 @@ impl Host for DomainServices<'_, '_> {
         self.side.host().scanout(frame)
     }
 
+    fn scanout_requested(&self, output: usize) -> bool {
+        self.side.scanout_requested(output)
+    }
+
+    fn clear_scanout_request(&mut self, output: usize) {
+        self.side.host().clear_scanout_request(output)
+    }
+
     fn output_status(&mut self, output: usize, state: Value) -> Result<(), String> {
         self.side.host().output_status(output, state)
     }
@@ -2034,7 +2049,8 @@ mod tests {
         };
         let (calls, requests) = std::sync::mpsc::channel();
         let worker_thread = std::thread::spawn(move || {
-            let mut service = worker::WorkerDomain::new(domain, ram, &[], clock, None);
+            let mut service =
+                worker::WorkerDomain::new(domain, ram, &[], clock, None, Default::default());
             while let Ok(call) = requests.recv() {
                 match call {
                     Call::Request(request, reply) => {

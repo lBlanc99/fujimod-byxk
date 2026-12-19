@@ -1953,6 +1953,8 @@ fn cable_camera(wired: bool) -> Camera {
         quantum: 1000,
         #[cfg(all(feature = "xp5-startup", not(target_arch = "wasm32")))]
         xp5: None,
+        #[cfg(all(feature = "xp5-startup", not(target_arch = "wasm32")))]
+        xp4_inputs: None,
     }
 }
 

@@ -7,19 +7,7 @@ use fujimod_framebuffer::raster::{self, PixelOrder, Snapshot};
 use fujimod_framebuffer_xp4::Layouts;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
-
-/// Optional host-only minimum wall-clock interval (ms) between LCDC captures.
-/// Default 0 captures every guest frame (exact behavior for tests and headless runs).
-static SCANOUT_MIN_INTERVAL_MS: AtomicU64 = AtomicU64::new(0);
-
-/// Limit host-side LCDC RAM capture/compositing to at most once every `ms`
-/// wall-clock milliseconds without affecting guest LCDC timing or IRQs.
-pub fn set_scanout_min_interval_ms(ms: u64) {
-    SCANOUT_MIN_INTERVAL_MS.store(ms, Ordering::Relaxed);
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
@@ -27,8 +15,6 @@ struct State {
     deadline: Option<u64>,
     phase: usize,
     frames: u64,
-    sequence: u64,
-    last_image: Option<(u32, u32, Arc<[u8]>)>,
     /// The phase delays of the last consistent timing (see `timing`).
     #[serde(default)]
     timing: Option<[u64; 2]>,
@@ -39,7 +25,11 @@ pub struct Lcdc {
     irqs: [u32; 2],
     layouts: Layouts,
     state: State,
-    /// The rows behind `state.last_image`, as captured at its scanout. Host
+    /// Host only: the picture sequence and last image, which no checkpoint
+    /// holds. A new host starts its own sequence.
+    sequence: u64,
+    last_image: Option<(u32, u32, Arc<[u8]>)>,
+    /// The rows behind `last_image`, as captured at its scanout. Host
     /// memory only: equal rows compose to the same image, so it is reused,
     /// whichever buffer they were read from.
     input: Option<(u32, u32, Vec<Snapshot>)>,
@@ -50,8 +40,6 @@ pub struct Lcdc {
     torn: u32,
     /// See [`Lcdc::with_frame_clock`]; construction input, not state.
     clock: Option<(u64, FrameClock)>,
-    /// Host only: wall-clock time of the last completed capture.
-    last_capture_wall: Option<Instant>,
 }
 /// The frame clock of each output as (a start of vertical blanking, frame period) in ticks;
 /// `None` while the output is stopped.
@@ -81,14 +69,13 @@ impl Lcdc {
                 deadline: None,
                 phase: 0,
                 frames: 0,
-                sequence: 0,
-                last_image: None,
                 timing: None,
             },
+            sequence: 0,
+            last_image: None,
             input: None,
             torn: 0,
             clock: None,
-            last_capture_wall: None,
         })
     }
     /// Let this output's frames last `frame_ticks`, divided as its programmed lines, instead of
@@ -185,7 +172,7 @@ impl Lcdc {
             serde_json::json!({
                 "enabled": self.r(4) == 1, "active": active,
                 "format": format, "layers": layers,
-                "source": format!("0x{source:x}"), "sequence": self.state.sequence,
+                "source": format!("0x{source:x}"), "sequence": self.sequence,
                 "width": self.r(0x14) & 0x3fff, "height": self.r(0x20) & 0x1fff,
                 "tick": cx.now(), "capture": "active-picture-phase",
             }),
@@ -193,14 +180,6 @@ impl Lcdc {
     }
     fn capture(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
         if !self.layouts.any() {
-            return Ok(());
-        }
-        let min_ms = SCANOUT_MIN_INTERVAL_MS.load(Ordering::Relaxed);
-        if min_ms > 0
-            && self
-                .last_capture_wall
-                .is_some_and(|at| at.elapsed().as_millis() < u128::from(min_ms))
-        {
             return Ok(());
         }
         let decoded = match fujimod_framebuffer_xp4::decode(&self.state.regs, self.layouts) {
@@ -226,6 +205,9 @@ impl Lcdc {
         } else {
             "abgr8888-straight"
         };
+        if !cx.scanout_requested(self.output()) {
+            return self.status(cx, true, source, Some(format), planes.len());
+        }
         let captured = planes
             .iter()
             .map(|plane| raster::capture_into(|a, out| cx.ram_read(a, out), *plane, width, height))
@@ -236,14 +218,14 @@ impl Lcdc {
                 && rows.len() == captured.len()
                 && rows.iter().zip(&captured).all(|(a, b)| a.composes_like(b))
         });
-        let rgba = match &self.state.last_image {
+        let rgba = match &self.last_image {
             Some((_, _, image)) if unchanged => image.clone(),
             _ => {
                 let mut rgba = fujimod_framebuffer::canvas(width, height)?;
                 for rows in &captured {
                     raster::composite_snapshot(rows, width, height, &mut rgba)?;
                 }
-                let last = self.state.last_image.as_ref();
+                let last = self.last_image.as_ref();
                 self.input = Some((width, height, captured));
                 if let Some((w, h, image)) = last
                     && (*w, *h, image.as_ref()) == (width, height, rgba.as_slice())
@@ -251,21 +233,22 @@ impl Lcdc {
                     image.clone()
                 } else {
                     let rgba: Arc<[u8]> = rgba.into();
-                    self.state.sequence += 1;
-                    self.state.last_image = Some((width, height, rgba.clone()));
+                    self.sequence += 1;
+                    self.last_image = Some((width, height, rgba.clone()));
                     rgba
                 }
             }
         };
-        self.last_capture_wall = Some(Instant::now());
         cx.scanout(Frame {
             output: self.output(),
-            sequence: self.state.sequence,
+            sequence: self.sequence,
             width,
             height,
             rgba,
         })?;
-        self.status(cx, true, source, Some(format), planes.len())
+        self.status(cx, true, source, Some(format), planes.len())?;
+        cx.clear_scanout_request(self.output());
+        Ok(())
     }
     fn register(offset: u64) -> bool {
         matches!(
@@ -286,8 +269,6 @@ struct SavedLcdc {
     deadline: Option<u64>,
     phase: usize,
     frames: u64,
-    sequence: u64,
-    image_size: Option<(u32, u32)>,
     #[serde(default)]
     timing: Option<[u64; 2]>,
 }
@@ -300,35 +281,27 @@ impl SavedLcdc {
         let saved: Self = data.decode(display.name())?;
         if (saved.base, saved.ticks_per_pixel, saved.irqs)
             != (display.base, display.ticks_per_pixel, display.irqs)
-            || data.blobs().len() != usize::from(saved.image_size.is_some())
+            || !data.blobs().is_empty()
         {
             return Err("XP4 LCDC checkpoint wiring differs".into());
         }
-        let last_image = saved
-            .image_size
-            .map(|(width, height)| {
-                let length = usize::try_from(u64::from(width) * u64::from(height))
-                    .ok()
-                    .and_then(|n| n.checked_mul(4));
-                if length != Some(data.blobs()[0].len()) {
-                    return Err("XP4 LCDC checkpoint image size differs".to_owned());
-                }
-                Ok((width, height, data.blobs()[0].clone()))
-            })
-            .transpose()?;
         Ok(State {
             regs: saved.regs,
             deadline: saved.deadline,
             phase: saved.phase,
             frames: saved.frames,
-            sequence: saved.sequence,
-            last_image,
             timing: saved.timing,
         })
     }
 }
 
 impl Lcdc {
+    /// Drop host-only picture history; a restored device publishes on demand.
+    fn clear_picture(&mut self) {
+        self.sequence = 0;
+        self.last_image = None;
+        self.input = None;
+    }
     fn validate_state(&self, s: &State) -> Result<(), String> {
         if s.regs.len() != 0x604 / 4
             || s.phase > 1
@@ -458,7 +431,6 @@ impl Device for Lcdc {
         self.state.deadline
     }
     fn checkpoint(&self) -> Result<fujimod_emulator_devices::checkpoint::Checkpoint, String> {
-        let image = self.state.last_image.as_ref();
         let saved = SavedLcdc {
             base: self.base,
             ticks_per_pixel: self.ticks_per_pixel,
@@ -467,19 +439,9 @@ impl Device for Lcdc {
             deadline: self.state.deadline,
             phase: self.state.phase,
             frames: self.state.frames,
-            sequence: self.state.sequence,
-            image_size: image.map(|(width, height, _)| (*width, *height)),
             timing: self.state.timing,
         };
-        Ok(
-            fujimod_emulator_devices::checkpoint::Checkpoint::encode(self.name(), &saved)?
-                .with_blobs(
-                    image
-                        .into_iter()
-                        .map(|(_, _, bytes)| bytes.clone())
-                        .collect(),
-                ),
-        )
+        fujimod_emulator_devices::checkpoint::Checkpoint::encode(self.name(), &saved)
     }
     fn validate_checkpoint(
         &self,
@@ -494,7 +456,7 @@ impl Device for Lcdc {
         let state = SavedLcdc::decode(self, data)?;
         self.validate_state(&state)?;
         self.state = state;
-        self.input = None;
+        self.clear_picture();
         self.publish_clock();
         Ok(())
     }
@@ -505,7 +467,7 @@ impl Device for Lcdc {
         let s: State = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
         self.validate_state(&s)?;
         self.state = s;
-        self.input = None;
+        self.clear_picture();
         self.publish_clock();
         Ok(())
     }
@@ -521,13 +483,27 @@ mod tests {
         overlay: None,
         video: None,
     };
-    #[derive(Default)]
     struct Clock {
         now: u64,
         edges: Vec<(u64, u32)>,
         ram: Vec<u8>,
         images: Vec<Frame>,
         outputs: Vec<Value>,
+        requests: bool,
+        reads: std::cell::Cell<usize>,
+    }
+    impl Default for Clock {
+        fn default() -> Self {
+            Self {
+                now: 0,
+                edges: Vec::new(),
+                ram: Vec::new(),
+                images: Vec::new(),
+                outputs: Vec::new(),
+                requests: true,
+                reads: std::cell::Cell::new(0),
+            }
+        }
     }
     impl Host for Clock {
         fn now(&self) -> u64 {
@@ -545,12 +521,16 @@ mod tests {
             unreachable!()
         }
         fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
+            self.reads.set(self.reads.get() + 1);
             let bytes = self
                 .ram
                 .get(address as usize..address as usize + out.len())
                 .ok_or("Test DMA outside RAM")?;
             out.copy_from_slice(bytes);
             Ok(())
+        }
+        fn scanout_requested(&self, _: usize) -> bool {
+            self.requests
         }
         fn scanout(&mut self, frame: Frame) -> Result<(), String> {
             self.images.push(frame);
@@ -690,6 +670,22 @@ mod tests {
         assert_eq!(h.images[3].sequence, 2);
         write(&mut restored, &mut h, 0, 4, 0);
         assert_eq!(h.outputs.last().unwrap()["active"], false);
+    }
+    #[test]
+    fn no_consumer_reports_status_without_reading_ram_and_a_request_delivers() {
+        let (mut d, mut h) = picture();
+        h.requests = false;
+        h.now = 80;
+        d.advance(&mut Cx::new(&mut h, 0, 0, 0));
+        assert!(h.images.is_empty());
+        assert_eq!(h.outputs.last().unwrap()["active"], true);
+        assert_eq!(h.reads.get(), 0);
+        h.requests = true;
+        h.now = 160;
+        d.advance(&mut Cx::new(&mut h, 0, 0, 0));
+        assert_eq!(h.images.len(), 1);
+        assert_eq!(h.images[0].sequence, 1);
+        assert!(h.reads.get() > 0);
     }
     #[test]
     fn unchanged_rows_reuse_the_image_and_changed_rows_compose_again() {

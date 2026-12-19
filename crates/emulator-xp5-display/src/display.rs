@@ -20,8 +20,6 @@ struct State {
     generation: u64,
     phase: usize,
     deadline: Option<u64>,
-    frames: u64,
-    last_rgba: Arc<[u8]>,
 }
 #[derive(Debug)]
 struct Timing {
@@ -58,6 +56,10 @@ pub struct Display {
     needs_publication: bool,
     blank: Option<(u32, u32)>,
     input: Option<(u32, u32, Vec<raster::Snapshot>)>,
+    /// Host only: the picture sequence and last image, which no checkpoint
+    /// holds. A new host starts its own sequence.
+    frames: u64,
+    last_rgba: Arc<[u8]>,
 }
 impl Display {
     pub fn new(base: u64, clocks: Clocks, config: Config) -> Result<Self, String> {
@@ -85,8 +87,6 @@ impl Display {
                 generation: 0,
                 phase: 0,
                 deadline: None,
-                frames: 0,
-                last_rgba: Arc::default(),
             },
             fast_view,
             period_ns: config.period_ns,
@@ -96,6 +96,8 @@ impl Display {
             needs_publication: true,
             blank: None,
             input: None,
+            frames: 0,
+            last_rgba: Arc::default(),
         })
     }
     fn publish_fast_view(&self) {
@@ -124,7 +126,7 @@ impl Display {
             "total_height": (v & 0x1fff) + ((v >> 16) & 0x1ff) + (vp & 0xfff) + ((vp >> 16) & 0xfff),
             "osd": [enables & (1 << 20) != 0, enables & (1 << 16) != 0],
             "picture": ([12, 8, 4, 0].map(|bit| enables & (1 << bit) != 0)),
-            "sequence": self.state.frames,
+            "sequence": self.frames,
         });
         if let Err(e) = cx.output_status(self.bank, value) {
             cx.fail(e);
@@ -215,6 +217,9 @@ impl Display {
         if !blank {
             self.blank = None;
         }
+        if !cx.scanout_requested(self.bank) {
+            return Ok(());
+        }
         let captured = planes
             .into_iter()
             .map(|p| raster::capture_into(|a, row| cx.ram_read(a, row), p, width, height))
@@ -224,6 +229,8 @@ impl Display {
             .as_ref()
             .is_some_and(|(w, h, old)| (*w, *h) == (width, height) && *old == captured)
         {
+            // The same picture again: no publication, but the request is done.
+            cx.clear_scanout_request(self.bank);
             return Ok(());
         }
         let mut rgba = vec![0; width as usize * height as usize * 4];
@@ -234,14 +241,13 @@ impl Display {
             raster::composite_snapshot(p, width, height, &mut rgba)?;
         }
         self.input = Some((width, height, captured));
-        let changed = rgba.as_slice() != self.state.last_rgba.as_ref();
+        let changed = rgba.as_slice() != self.last_rgba.as_ref();
         if changed {
-            self.state.frames = self
-                .state
+            self.frames = self
                 .frames
                 .checked_add(1)
                 .ok_or("scanout sequence overflow")?;
-            self.state.last_rgba = rgba.into();
+            self.last_rgba = rgba.into();
         } else if !self.needs_publication {
             if blank {
                 self.blank = Some((width, height));
@@ -250,16 +256,17 @@ impl Display {
         }
         cx.scanout(fujimod_emulator_devices::graphics::scanout::Frame {
             output: self.bank,
-            sequence: self.state.frames,
+            sequence: self.frames,
             width,
             height,
-            rgba: self.state.last_rgba.clone(),
+            rgba: self.last_rgba.clone(),
         })?;
+        cx.clear_scanout_request(self.bank);
         self.needs_publication = false;
         if changed {
             cx.log(&format!(
                 "display bank{} frame{} {}x{}",
-                self.bank, self.state.frames, width, height
+                self.bank, self.frames, width, height
             ));
         }
         if blank {
@@ -269,6 +276,14 @@ impl Display {
     }
 }
 impl Display {
+    /// Drop host-only picture history; a restored device publishes on demand.
+    fn clear_picture(&mut self) {
+        self.frames = 0;
+        self.last_rgba = Arc::default();
+        self.input = None;
+        self.blank = None;
+        self.needs_publication = true;
+    }
     fn validate_state(&self, state: &State) -> Result<(), String> {
         if state.regs.len() != 0x7d4 / 4
             || state.phase >= 3
@@ -446,6 +461,7 @@ impl Device for Display {
         self.validate_checkpoint(saved)?;
         self.state = saved.decode(self.name())?;
         self.publish_fast_view();
+        self.clear_picture();
         Ok(())
     }
     fn fingerprint(&self) -> Result<Value, String> {
@@ -462,9 +478,7 @@ impl Device for Display {
         self.publish_fast_view();
         // Republish the same deterministic sequence into a new host run;
         // publication is not a new modeled image change.
-        self.needs_publication = true;
-        self.blank = None;
-        self.input = None;
+        self.clear_picture();
         Ok(())
     }
 }
@@ -595,7 +609,6 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
     struct OutputHost {
         now: u64,
         ram: Vec<u8>,
@@ -603,6 +616,20 @@ mod tests {
         events: Vec<(u64, u64)>,
         frames: Vec<Frame>,
         logs: Vec<String>,
+        requests: bool,
+    }
+    impl Default for OutputHost {
+        fn default() -> Self {
+            Self {
+                now: 0,
+                ram: Vec::new(),
+                irqs: Vec::new(),
+                events: Vec::new(),
+                frames: Vec::new(),
+                logs: Vec::new(),
+                requests: true,
+            }
+        }
     }
     impl Host for OutputHost {
         fn now(&self) -> u64 {
@@ -628,6 +655,9 @@ mod tests {
         fn record(&mut self, _: fujimod_emulator_devices::Record) {}
         fn log(&mut self, line: &str) {
             self.logs.push(line.into());
+        }
+        fn scanout_requested(&self, _: usize) -> bool {
+            self.requests
         }
         fn scanout(&mut self, frame: Frame) -> Result<(), String> {
             self.frames.push(frame);
@@ -829,6 +859,7 @@ mod tests {
             d.restore(&state).unwrap();
             assert_eq!(d.save(), state);
             h.frames.clear();
+            h.logs.clear();
             for _ in 0..3 {
                 due(&mut d, &mut h);
             }
@@ -843,6 +874,26 @@ mod tests {
             d.read(&mut cx, base + 0x58, 8);
             assert!(cx.is_unmodeled());
         }
+    }
+    #[test]
+    fn no_consumer_skips_capture_and_a_request_publishes_the_next_frame() {
+        let (mut d, mut h) = setup(0);
+        h.requests = false;
+        for _ in 0..6 {
+            due(&mut d, &mut h);
+        }
+        assert!(h.frames.is_empty());
+        assert!(d.input.is_none());
+        assert!(h.logs.is_empty());
+        assert_eq!(d.frames, 0);
+        h.requests = true;
+        for _ in 0..3 {
+            due(&mut d, &mut h);
+        }
+        assert_eq!(h.frames.len(), 1);
+        assert_eq!(h.frames[0].sequence, 1);
+        assert!(d.input.is_some());
+        assert_eq!(h.logs, ["display bank0 frame1 2x2"]);
     }
     #[test]
     fn bank1_blank_then_enabled_plane_and_disabled_scanout() {

@@ -742,6 +742,12 @@ impl Started {
         }
     }
 
+    /// Ask the displays for their next presented frame.
+    pub fn request_scanouts(&self) {
+        let Board::Shared(session) = &self.board;
+        session.board.request_scanouts();
+    }
+
     /// Drive each scheduler window to the next requested host observation or stop.
     pub fn run_with(
         &mut self,
@@ -1595,9 +1601,14 @@ fn xp4_contact_nodes(devices: &xp4::Definition) -> Value {
     json!(nodes)
 }
 
-/// Configure an XP4 board definition for ROM reset start (`ffinit.bin` / `ffboot.bin`),
-/// mirroring `tools/emulator/prepare/armv7a.py::xp4_rom_boot_options` and
-/// `tools/emulator/prepare/xp4_serial_flash.py::mapped_read_gate`.
+/// Configure an XP4 board definition to start in the boot ROM (`ffinit.bin` /
+/// `ffboot.bin`) instead of the firmware's application entry.
+///
+/// The first stage runs from the SoC's ROM and boot SRAM, so the definition
+/// maps both regions, presents the boot-source strap word, exposes the
+/// register ranges and fixed words the first stage writes, supplies the power
+/// controller's reset registers, and declares the controller and pad states
+/// under which mapped NOR reads return array data.
 fn apply_xp4_rom_boot(
     definition: &mut Value,
     resolved: &ResolvedConfiguration,
@@ -2116,19 +2127,22 @@ mod tests {
             vec![vec![(Register::Pc, 0xfff0_0000)]; resolved.reference.soc.processors.len()];
         let (mut session, _) = xp4_session(
             &resolved,
-            Xp4Inputs {
+            &Xp4Inputs {
+                profile_registers: Vec::new(),
                 registers,
-                labels: &[],
+                labels: Vec::new(),
                 flash: None,
                 card_files: Vec::new(),
                 media: Vec::new(),
                 second_card: None,
-                rom_start: Some(facts),
+                rom_start: Some(facts.clone()),
                 card_profile_header: None,
                 mode: Mode::Strict,
                 engine: RunEngine::Unicorn,
                 quantum: 1000,
+                execution_policy: fujimod_emulator_cpu::ExecutionPolicy::Exact,
             },
+            None,
         )
         .unwrap();
         // Write ARM32 `b .` (0xeafffffe) at ROM reset vector 0xfff00000 and verify fetch/exec works.
@@ -2218,6 +2232,7 @@ mod shared_board_tests {
                 mode: Mode::Strict,
                 engine: RunEngine::Unicorn,
                 quantum: 1000,
+                execution_policy: fujimod_emulator_cpu::ExecutionPolicy::Exact,
             },
             None,
         )

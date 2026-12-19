@@ -286,6 +286,8 @@ const INTERACTIVE_QUANTUM: usize = 1000;
 
 /// Host-time cadence of status lines, so a slow run is visibly alive.
 const WALL_STATUS_EVERY: Duration = Duration::from_secs(10);
+/// Live consumers ask for a new frame about thirty times a second.
+const LIVE_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 /// The stopped state of one prepared XP5 run, driven by a native frontend.
 pub struct RunHost {
@@ -331,6 +333,11 @@ pub struct RunHost {
     watch_after: Option<(u64, u64)>,
     frames: Vec<Frame>,
     latest_frame: Option<Frame>,
+    /// Host only: whether a live frontend reads frames, so the displays
+    /// capture on its cadence instead of on every presented frame.
+    live: bool,
+    /// Host only: when a live consumer last asked for the next frame.
+    live_read_at: Option<Instant>,
     rec_observer: Option<crate::xp5_rec::Observer>,
     phase: super::phase::PhaseRecorder,
 }
@@ -722,6 +729,8 @@ impl RunHost {
             watch_after,
             frames: Vec::new(),
             latest_frame: None,
+            live: false,
+            live_read_at: None,
             rec_observer,
             phase,
         })
@@ -750,6 +759,7 @@ impl RunHost {
             next_wall_status,
             frames,
             latest_frame,
+            live,
             rec_observer,
             timed_gpio,
             hdmi_connect_at,
@@ -836,6 +846,15 @@ impl RunHost {
         .into_iter()
         .flatten()
         .fold(now.saturating_add(*slice), u64::min);
+        // A headless run archives every presented frame; a live frontend asks
+        // for its own cadence and the REC observer asks once the camera is at REC.
+        if !*live
+            || rec_observer
+                .as_ref()
+                .is_some_and(|observer| observer.wants_frames())
+        {
+            session.board.request_scanouts();
+        }
         let result = limits.step(session, *quantum, None, Some(until));
         if let Some(next) = latest_inputs
             .as_ref()
@@ -987,6 +1006,23 @@ impl RunHost {
 
     pub fn take_frames(&mut self) -> Vec<Frame> {
         std::mem::take(&mut self.frames)
+    }
+
+    /// The frames shown since the last call, asking the displays for their
+    /// next presented frame at about 30 Hz. A live frontend reading frames
+    /// replaces the headless archive's every-frame capture.
+    pub fn live_frames(&mut self) -> Vec<Frame> {
+        self.live = true;
+        let now = Instant::now();
+        if self
+            .live_read_at
+            .is_some_and(|at| now.duration_since(at) < LIVE_FRAME_INTERVAL)
+        {
+            return Vec::new();
+        }
+        self.live_read_at = Some(now);
+        self.session.board.request_scanouts();
+        self.take_frames()
     }
 
     /// The last LCD image shown, for a frontend that joins a running session.

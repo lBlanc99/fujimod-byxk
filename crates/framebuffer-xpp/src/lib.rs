@@ -147,6 +147,86 @@ impl Decoder<'_> {
         previous: Option<&Capture>,
         mut read: impl FnMut(u64, usize, Option<&[u8]>) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<Option<(Capture, u64)>, ()> {
+        let Some(plan) = self.plan()? else {
+            return Ok(None);
+        };
+        let mut capture = Capture {
+            width: plan.width,
+            height: plan.height,
+            video: None,
+            layers: Vec::new(),
+        };
+        if let Some((buffer, w, h)) = plan.video {
+            let plane = Plane {
+                address: 0,
+                stride: w * 2,
+                source_x: 0,
+                source_y: 0,
+                source_width: w,
+                source_height: h,
+                sampling: None,
+                work_x: 0,
+                work_y: 0,
+                work_width: w,
+                work_height: h,
+                order: PixelOrder::YyCbCr,
+                alpha: Default::default(),
+                plane_alpha: 255,
+            };
+            capture.video = Some(
+                raster::capture(
+                    |offset, count| {
+                        read(buffer + offset, count, None)?
+                            .ok_or_else(|| "missing video plane bytes".into())
+                    },
+                    plane,
+                    plan.width,
+                    plan.height,
+                )
+                .map_err(|_| ())?,
+            );
+        }
+        for planned in plan.layers {
+            let previous = previous
+                .and_then(|frame| frame.layers.get(capture.layers.len()))
+                .map(|layer| &layer.pixels)
+                .filter(|pixels| pixels.len() == planned.len);
+            let pixels = match read(
+                planned.buffer,
+                planned.len,
+                previous.map(|pixels| pixels.as_slice()),
+            )
+            .map_err(|_| ())?
+            {
+                Some(bytes) => Arc::new(bytes),
+                None => previous.cloned().ok_or(())?,
+            };
+            capture.layers.push(Layer {
+                width: planned.width,
+                stride: planned.stride,
+                rows: planned.rows,
+                pixels,
+            });
+        }
+        Ok(Some((capture, plan.source)))
+    }
+
+    /// The active picture's extent, enabled OSD windows and highest source
+    /// address, validated from the output words without reading guest RAM.
+    #[allow(clippy::result_unit_err)]
+    pub fn outline(&self) -> Result<Option<Outline>, ()> {
+        let Some(plan) = self.plan()? else {
+            return Ok(None);
+        };
+        Ok(Some(Outline {
+            width: plan.width,
+            height: plan.height,
+            layers: self.layers_shown(),
+            source: plan.source,
+        }))
+    }
+
+    fn plan(&self) -> Result<Option<Plan>, ()> {
         let video = self.video_shown();
         let enable = self.layers_shown();
         if enable == 0 && !video {
@@ -157,13 +237,8 @@ impl Decoder<'_> {
         }
         let order = self.window_order().ok_or(())?;
         let (width, height) = Self::extent(self.word(OUTPUT_SIZE)).ok_or(())?;
-        let mut capture = Capture {
-            width,
-            height,
-            video: None,
-            layers: Vec::new(),
-        };
-        let mut top = 0;
+        let mut source = 0;
+        let mut planned_video = None;
         if video {
             let (w, h) = Self::extent(self.word(VIDEO_SIZE)).ok_or(())?;
             let buffer = u64::from(self.word(VIDEO_BUFFER));
@@ -179,37 +254,11 @@ impl Decoder<'_> {
                 return Err(());
             }
             if committed {
-                let plane = Plane {
-                    address: 0,
-                    stride: w * 2,
-                    source_x: 0,
-                    source_y: 0,
-                    source_width: w,
-                    source_height: h,
-                    sampling: None,
-                    work_x: 0,
-                    work_y: 0,
-                    work_width: w,
-                    work_height: h,
-                    order: PixelOrder::YyCbCr,
-                    alpha: Default::default(),
-                    plane_alpha: 255,
-                };
-                capture.video = Some(
-                    raster::capture(
-                        |offset, count| {
-                            read(buffer + offset, count, None)?
-                                .ok_or_else(|| "missing video plane bytes".into())
-                        },
-                        plane,
-                        width,
-                        height,
-                    )
-                    .map_err(|_| ())?,
-                );
-                top = buffer;
+                planned_video = Some((buffer, w, h));
+                source = buffer;
             }
         }
+        let mut layers = Vec::with_capacity(order.len());
         for layer in order {
             let at = |offset: u64| offset + 4 * layer as u64;
             let (w, h) = Self::extent(self.word(at(LAYER_SIZE))).ok_or(())?;
@@ -221,26 +270,47 @@ impl Decoder<'_> {
             let stride = width + self.word(at(ROW_SKIP)) as usize;
             let rows = h.min(height) as usize;
             let len = (stride * (rows - 1) + width) * 4;
-            let previous = previous
-                .and_then(|frame| frame.layers.get(capture.layers.len()))
-                .map(|layer| &layer.pixels)
-                .filter(|pixels| pixels.len() == len);
-            let pixels = match read(buffer, len, previous.map(|pixels| pixels.as_slice()))
-                .map_err(|_| ())?
-            {
-                Some(bytes) => Arc::new(bytes),
-                None => previous.cloned().ok_or(())?,
-            };
-            capture.layers.push(Layer {
+            layers.push(PlannedLayer {
+                buffer,
                 width,
                 stride,
                 rows,
-                pixels,
+                len,
             });
-            top = buffer;
+            source = buffer;
         }
-        Ok(Some((capture, top)))
+        Ok(Some(Plan {
+            width,
+            height,
+            video: planned_video,
+            layers,
+            source,
+        }))
     }
+}
+
+/// Geometry of an active output that needs no pixel reads.
+pub struct Outline {
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    pub source: u64,
+}
+
+struct Plan {
+    width: u32,
+    height: u32,
+    video: Option<(u64, u32, u32)>,
+    layers: Vec<PlannedLayer>,
+    source: u64,
+}
+
+struct PlannedLayer {
+    buffer: u64,
+    width: usize,
+    stride: usize,
+    rows: usize,
+    len: usize,
 }
 
 impl Capture {

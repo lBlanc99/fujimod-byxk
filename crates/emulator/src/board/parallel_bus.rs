@@ -11,7 +11,7 @@ use fujimod_emulator_cpu::{
 use fujimod_emulator_cpu_unicorn::memory::{ExclusiveWindow, SharedMemory};
 use fujimod_emulator_devices::{
     BusView, Cx, Device, Host, PostedWrite, Record, gic::InterruptController, graph::Mapping,
-    graphics::scanout::Frame,
+    graphics::scanout::{Frame, ScanoutDemand},
 };
 use std::collections::HashMap;
 /// Worker-device locks spin briefly before parking (parking_lot).
@@ -94,6 +94,8 @@ pub(super) struct WindowServices {
     current: RwLock<Option<Window>>,
     /// The board's host scene, for the imaging models a window serves.
     host_scene: RwLock<Option<fujimod_emulator_devices::HostSceneSlot>>,
+    /// Host picture demand shared with the board's own host.
+    demand: ScanoutDemand,
     gic: OnceLock<SharedGic>,
     processor_memory: OnceLock<SharedMemory>,
     clocked_poll_core: AtomicUsize,
@@ -112,6 +114,7 @@ struct Window {
     gic: Option<SharedGic>,
     mprofile: Vec<Option<Arc<Inputs>>>,
     host_scene: Option<fujimod_emulator_devices::HostSceneSlot>,
+    demand: ScanoutDemand,
 }
 
 const DMA_PAGE_BYTES: u64 = 4096;
@@ -176,6 +179,13 @@ fn overlay_write(address: u64, end: u64, out: &mut [u8], target: u64, bytes: &[u
     }
 }
 impl WindowServices {
+    pub(super) fn with_demand(demand: ScanoutDemand) -> Self {
+        Self {
+            demand,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn set_host_scene(&self, scene: fujimod_emulator_devices::HostSceneSlot) {
         *self.host_scene.write().unwrap() = Some(scene);
     }
@@ -258,6 +268,7 @@ impl WindowServices {
                 .map(|profile| profile.as_ref().map(|_| Arc::default()))
                 .collect(),
             host_scene: self.host_scene.read().unwrap().clone(),
+            demand: self.demand.clone(),
         };
         for event in events {
             if let Target::DeviceEvent(device) = event.target {
@@ -775,6 +786,12 @@ impl Host for AccessHost<'_> {
     fn scanout(&mut self, frame: Frame) -> Result<(), String> {
         self.effects.push(Effect::Frame(frame));
         Ok(())
+    }
+    fn scanout_requested(&self, output: usize) -> bool {
+        self.window.demand.requested(output)
+    }
+    fn clear_scanout_request(&mut self, output: usize) {
+        self.window.demand.clear(output);
     }
     fn output_status(&mut self, output: usize, status: serde_json::Value) -> Result<(), String> {
         self.effects.push(Effect::Output(output, status));

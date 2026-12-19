@@ -51,6 +51,11 @@ impl Observer {
         }
     }
 
+    /// Whether the camera has held REC long enough to want its next frame.
+    pub(crate) fn wants_frames(&self) -> bool {
+        self.held_since.is_some()
+    }
+
     fn settled_output(&self, now: u64, settle: u64) -> Option<usize> {
         self.drawn_output.filter(|_| {
             self.held_since
@@ -132,6 +137,9 @@ pub fn to_rec(
         // Keep the latest image for passive status, screenshots and checkpoints.
         if observer.drawn_output.is_none() {
             session.board.take_frames();
+        }
+        if observer.wants_frames() {
+            session.board.request_scanouts();
         }
         let advanced = limits.step(session, quantum, None, Some(now.saturating_add(window)))?;
         for frame in session.board.display_frames() {

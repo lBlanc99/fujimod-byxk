@@ -83,6 +83,7 @@ use fujimod_emulator_cpu::{
     Access, Cpu, ExecutionPolicy, Exit, Hook, HookId, HookRange, Interrupt, Mmio, Model, Register,
     Run, arm64,
 };
+use fujimod_emulator_devices::graphics::scanout::ScanoutDemand;
 use fujimod_emulator_devices::{Host, Record};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -340,6 +341,9 @@ struct State {
     irq_observations: Option<(usize, Vec<Value>)>,
     console: Vec<String>,
     frames: std::collections::BTreeMap<usize, fujimod_emulator_devices::graphics::scanout::Frame>,
+    /// Host picture demand shared with every host a device runs under. Host
+    /// only: no checkpoint, fingerprint or keyframe holds it.
+    scanout_demand: ScanoutDemand,
     run_timing: run_report::Timing,
     outputs: std::collections::BTreeMap<usize, Value>,
     mprofile: Vec<Option<mprofile::ProfileSlot>>,
@@ -691,6 +695,9 @@ pub struct Board {
     /// An isolated caller session is open: its store hook must see every
     /// guest store, so exclusives stay in the engine.
     isolated_caller: Cell<bool>,
+    /// Host picture demand, shared with the device domain thread and the
+    /// parallel windows. Host only: excluded from modeled state.
+    scanout_demand: ScanoutDemand,
     // Host run control and its outcome; excluded from modeled state.
     idle_stop: Cell<bool>,
     idle_stopped: Cell<bool>,
@@ -849,8 +856,16 @@ impl Board {
             .share();
         state.mprofile[core] = Some(owner_profile);
         let ram = domain::worker::SharedRam::view(&self.physical_memory, state.exclusive.clone());
+        let scanout_demand = self.scanout_demand.clone();
         drop(state);
-        let worker = domain::worker::WorkerDomain::new(*domain, ram, &windows, at, Some(profile));
+        let worker = domain::worker::WorkerDomain::new(
+            *domain,
+            ram,
+            &windows,
+            at,
+            Some(profile),
+            scanout_demand,
+        );
         self.cpus[core].set_domain_anchor(Some(fujimod_emulator_cpu::domain::DomainAnchor {
             clock: at,
             entries,
@@ -1108,6 +1123,7 @@ impl Board {
         let continuation =
             std::sync::Arc::new(std::sync::Mutex::new(continuation::Stops::default()));
         let host_pause = Rc::new(Cell::new(false));
+        let scanout_demand = ScanoutDemand::default();
         let state = Rc::new(RefCell::new(State {
             continuation,
             host_pause: host_pause.clone(),
@@ -1145,6 +1161,7 @@ impl Board {
             irq_observations: None,
             console: vec![],
             frames: Default::default(),
+            scanout_demand: scanout_demand.clone(),
             run_timing: Default::default(),
             outputs: Default::default(),
             mprofile: (0..n).map(|_| None).collect(),
@@ -1187,6 +1204,7 @@ impl Board {
             guest_profile_active: Cell::new(false),
             isolated_core: Cell::new(None),
             isolated_caller: Cell::new(false),
+            scanout_demand: scanout_demand.clone(),
             idle_stop: Cell::new(false),
             idle_stopped: Cell::new(false),
             continuation: None,
@@ -1222,7 +1240,9 @@ impl Board {
             mmio_callback_counts,
             parallel_window_ticks,
             #[cfg(not(target_os = "emscripten"))]
-            window_services: Default::default(),
+            window_services: std::sync::Arc::new(parallel_bus::WindowServices::with_demand(
+                scanout_demand.clone(),
+            )),
             interactive_windows: Cell::new(0),
             ordered_slices: RefCell::new(vec![(0, 0); n]),
             interactive_host_duration_ns: Cell::new(0),
@@ -3329,6 +3349,11 @@ impl Board {
         self.track_all_devices(&s.bus);
         json!(s.outputs)
     }
+    /// Ask the display outputs for their next presented frame. Host only: no
+    /// checkpoint or fingerprint holds the request.
+    pub fn request_scanouts(&self) {
+        self.scanout_demand.request_any();
+    }
     /// Observe the latest scanouts without draining the board's output queue.
     pub fn display_frames(&self) -> Vec<fujimod_emulator_devices::graphics::scanout::Frame> {
         self.state.borrow().frames.values().cloned().collect()
@@ -4365,6 +4390,7 @@ impl State {
             irq_observations,
             console,
             frames,
+            scanout_demand,
             run_timing,
             outputs,
             mprofile,
@@ -4408,6 +4434,7 @@ impl State {
             irq_observations,
             console,
             frames,
+            scanout_demand: &*scanout_demand,
             run_timing,
             outputs,
             mprofile,
@@ -5571,6 +5598,7 @@ struct Services<'a> {
         usize,
         fujimod_emulator_devices::graphics::scanout::Frame,
     >,
+    scanout_demand: &'a ScanoutDemand,
     run_timing: &'a mut run_report::Timing,
     outputs: &'a mut std::collections::BTreeMap<usize, Value>,
     mprofile: &'a mut [Option<mprofile::ProfileSlot>],
@@ -5913,6 +5941,12 @@ impl Host for Services<'_> {
         self.run_timing.first_frame(self.now());
         self.frames.insert(frame.output, frame);
         Ok(())
+    }
+    fn scanout_requested(&self, output: usize) -> bool {
+        self.scanout_demand.requested(output)
+    }
+    fn clear_scanout_request(&mut self, output: usize) {
+        self.scanout_demand.clear(output);
     }
     fn output_status(&mut self, output: usize, state: Value) -> Result<(), String> {
         // An output that stops scanning no longer shows its last frame.
