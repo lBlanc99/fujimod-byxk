@@ -186,6 +186,14 @@ pub trait Host {
     fn scanout(&mut self, _frame: crate::graphics::scanout::Frame) -> Result<(), String> {
         Err("scanout output is not connected".into())
     }
+    /// Whether the host's consumer wants the next presented frame of `output`.
+    /// A display reads registers, raises interrupts and publishes status either
+    /// way; it copies rows and composites only while a frame is wanted.
+    fn scanout_requested(&self, _output: usize) -> bool {
+        false
+    }
+    /// A delivered frame satisfies the host's request for `output`.
+    fn clear_scanout_request(&mut self, _output: usize) {}
     /// Observational output status for host tooling.
     fn output_status(&mut self, _output: usize, _state: serde_json::Value) -> Result<(), String> {
         Ok(())
@@ -385,6 +393,14 @@ impl<'a> Cx<'a> {
     }
     pub fn scanout(&mut self, frame: crate::graphics::scanout::Frame) -> Result<(), String> {
         self.host.scanout(frame)
+    }
+    /// Whether the host's consumer wants the next presented frame of `output`.
+    pub fn scanout_requested(&self, output: usize) -> bool {
+        self.host.scanout_requested(output)
+    }
+    /// A delivered frame satisfies the host's request for `output`.
+    pub fn clear_scanout_request(&mut self, output: usize) {
+        self.host.clear_scanout_request(output);
     }
     pub fn output_status(&mut self, output: usize, state: serde_json::Value) -> Result<(), String> {
         self.host.output_status(output, state)

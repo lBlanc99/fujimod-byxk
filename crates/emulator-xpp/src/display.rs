@@ -176,8 +176,6 @@ pub struct Scanout {
 #[serde(deny_unknown_fields)]
 struct Capture {
     next: u64,
-    sequence: u64,
-    hash: Option<u64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -261,6 +259,9 @@ pub struct Output {
     words: BTreeMap<u64, u32>,
     scanout: Option<Scanout>,
     capture: Capture,
+    /// Host only: picture sequence and last hash, which no checkpoint holds.
+    sequence: u64,
+    hash: Option<u64>,
     last: Option<RenderedFrame>,
     handshake_ticks: Option<u64>,
     handshake: Handshake,
@@ -307,6 +308,8 @@ impl Output {
             handshake_ticks: None,
             handshake: Handshake::default(),
             last: None,
+            sequence: 0,
+            hash: None,
             capture: Capture {
                 next: scanout.map_or(0, |s| s.period),
                 ..Capture::default()
@@ -326,6 +329,29 @@ impl Output {
     }
     fn scan(&mut self, cx: &mut Cx<'_>, scanout: Scanout) {
         let decoder = fujimod_framebuffer_xpp::Decoder { words: &self.words };
+        if !cx.scanout_requested(scanout.output) {
+            let status = match decoder.outline() {
+                Ok(Some(outline)) => json!({
+                    "active": true, "format": "rgba8888-premultiplied",
+                    "layers": outline.layers, "source": format!("0x{:x}", outline.source),
+                    "sequence": self.sequence, "width": outline.width,
+                    "height": outline.height, "tick": cx.now(), "capture": if decoder.video_shown() {
+                        "osd-layers-over-video"
+                    } else {
+                        "osd-layers-over-black"
+                    },
+                }),
+                Ok(None) => json!({ "active": false, "tick": cx.now() }),
+                Err(()) => {
+                    cx.unmodeled();
+                    return;
+                }
+            };
+            if let Err(error) = cx.output_status(scanout.output, status) {
+                cx.fail(error);
+            }
+            return;
+        }
         let previous = self.last.as_ref().map(|frame| &frame.inputs);
         let (inputs, source) = match decoder.capture(previous, |address, len, previous| {
             if let Some(previous) = previous {
@@ -363,11 +389,11 @@ impl Output {
         }
         let RenderedFrame { rgba, digest, .. } = self.last.as_ref().unwrap();
         let hash = *digest.last().unwrap();
-        if self.capture.hash != Some(hash) {
-            self.capture.sequence += 1;
-            self.capture.hash = Some(hash);
+        if self.hash != Some(hash) {
+            self.sequence += 1;
+            self.hash = Some(hash);
         }
-        let sequence = self.capture.sequence;
+        let sequence = self.sequence;
         let video = decoder.video_shown();
         let layers = decoder.layers_shown();
         let status = json!({
@@ -390,6 +416,8 @@ impl Output {
         });
         if let Err(error) = delivered {
             cx.fail(error);
+        } else {
+            cx.clear_scanout_request(scanout.output);
         }
     }
     fn offset(&self, cx: &mut Cx<'_>, address: u64, size: u8) -> Option<u64> {
@@ -571,10 +599,7 @@ impl Output {
                 }
             }
             None => {
-                if state.capture.next != 0
-                    || state.capture.sequence != 0
-                    || state.capture.hash.is_some()
-                {
+                if state.capture.next != 0 {
                     return Err("Invalid display output checkpoint".into());
                 }
             }
@@ -589,6 +614,8 @@ impl Output {
     }
     fn apply(&mut self, state: OutputState) {
         self.last = None;
+        self.sequence = 0;
+        self.hash = None;
         self.words = state.words;
         self.capture = state.capture;
         self.handshake = state.handshake;
@@ -671,13 +698,27 @@ mod tests {
         assert!(clock.restore(&json!({ "next": 41 })).is_err());
     }
 
-    #[derive(Default)]
     struct Screen {
         now: u64,
         ram: Vec<u8>,
         frames: Vec<Frame>,
         active: Vec<bool>,
         source: Option<String>,
+        requests: bool,
+        reads: std::cell::Cell<usize>,
+    }
+    impl Default for Screen {
+        fn default() -> Self {
+            Self {
+                now: 0,
+                ram: Vec::new(),
+                frames: Vec::new(),
+                active: Vec::new(),
+                source: None,
+                requests: true,
+                reads: std::cell::Cell::new(0),
+            }
+        }
     }
     impl Host for Screen {
         fn now(&self) -> u64 {
@@ -691,6 +732,7 @@ mod tests {
             unreachable!()
         }
         fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
+            self.reads.set(self.reads.get() + 1);
             let start = address as usize;
             out.copy_from_slice(
                 self.ram
@@ -702,6 +744,9 @@ mod tests {
         fn ram_write(&mut self, _: u64, _: &[u8]) -> Result<(), String> {
             unreachable!()
         }
+        fn scanout_requested(&self, _: usize) -> bool {
+            self.requests
+        }
         fn scanout(&mut self, frame: Frame) -> Result<(), String> {
             self.frames.push(frame);
             Ok(())
@@ -712,6 +757,55 @@ mod tests {
             Ok(())
         }
         fn record(&mut self, _: Record) {}
+    }
+
+    #[test]
+    fn no_consumer_reports_status_without_reading_ram() {
+        const BASE: u64 = 0xfff64000;
+        let scanout = Some(Scanout {
+            output: 0,
+            period: 10,
+        });
+        let mut out = Output::new(BASE, 0x3000, &[], &[], scanout).unwrap();
+        let mut host = Screen {
+            ram: vec![0; 0x100],
+            requests: false,
+            ..Screen::default()
+        };
+        host.ram[0x40..0x44].copy_from_slice(&[255, 0, 0, 255]);
+        let write = |out: &mut Output, host: &mut Screen, offset: u64, value: u32| {
+            out.write(
+                &mut Cx::new(host, 0, 0, 0),
+                BASE + offset,
+                4,
+                u64::from(value),
+            );
+        };
+        for (offset, value) in [
+            (CONTROL, OSD_ENABLE),
+            (OUTPUT_SIZE, 0x1_0000),
+            (GROUP_MODE, 1),
+            (WINDOW_ENABLE, 1),
+            (LAYER_SIZE, 0x1_0000),
+            (LAYER_BUFFER, 0x40),
+        ] {
+            write(&mut out, &mut host, offset, value);
+        }
+        host.now = 10;
+        out.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert!(host.frames.is_empty());
+        assert_eq!(host.active, [true]);
+        assert_eq!(host.source.as_deref(), Some("0x40"));
+        assert_eq!(host.reads.get(), 0);
+        host.requests = true;
+        host.now = 20;
+        out.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(host.frames.len(), 1);
+        assert_eq!(
+            host.frames[0].rgba.as_ref(),
+            &[255, 0, 0, 255, 0, 0, 0, 255]
+        );
+        assert!(host.reads.get() > 0);
     }
 
     #[test]

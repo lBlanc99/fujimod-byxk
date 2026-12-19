@@ -262,6 +262,9 @@ impl Camera {
         if shown.stopped.is_none() {
             let before = self.progress();
             let read = shown.read_at.elapsed() >= WINDOW_FRAME_INTERVAL;
+            if read {
+                self.session.board.request_scanouts();
+            }
             let shown_frames = self
                 .step()
                 .and_then(|()| if read { self.frames() } else { Ok(Vec::new()) });
@@ -363,6 +366,8 @@ impl Camera {
 
     /// Run to an absolute guest tick.
     fn run_to(&mut self, until: u64) -> Result<(), String> {
+        // Ask the displays for the frame presented during this run.
+        self.session.board.request_scanouts();
         while self.session.board.now() < until {
             let before = self.progress();
             self.session

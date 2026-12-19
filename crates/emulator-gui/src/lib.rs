@@ -35,7 +35,7 @@ impl Run for RunHost {
     fn frames(
         &mut self,
     ) -> Result<Vec<fujimod_emulator_devices::graphics::scanout::Frame>, String> {
-        Ok(self.take_frames())
+        Ok(self.live_frames())
     }
     fn finish(self) -> Result<serde_json::Value, String> {
         RunHost::finish(self, Ok(()))
@@ -69,11 +69,6 @@ impl Live {
         camera: fujimod_emulator_boot::Camera,
         selection: fujimod_catalog::reference::ResolvedSelection,
     ) -> Self {
-        // Match LCDC host-side capture/compositing to FRAME_INTERVAL (33 ms / 30 Hz)
-        // so live view does not waste CPU compositing 60 Hz frames the GUI drops.
-        fujimod_emulator_xp4_display::lcdc::set_scanout_min_interval_ms(
-            FRAME_INTERVAL.as_millis() as u64
-        );
         let patches_from = camera.session.board.now();
         Self {
             camera,
@@ -188,6 +183,7 @@ impl Run for Live {
         if self.camera.session.powered_off() {
             return Ok(Vec::new());
         }
+        self.camera.session.board.request_scanouts();
         // The wiring is located once the firmware has loaded its configuration.
         if self.camera.session.controls.is_none() {
             match fujimod_emulator_controls::connect(

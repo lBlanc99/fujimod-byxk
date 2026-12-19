@@ -40,8 +40,11 @@ pub(crate) fn drawn(rgba: &[u8]) -> bool {
 }
 
 pub(crate) fn shooting_screen(board: &Board, readiness: &RecReadiness) -> bool {
+    if !at_rec(board, readiness).unwrap_or(false) {
+        return false;
+    }
+    // Only a screen shown in REC is wanted: ask for the next presented frame.
+    board.request_scanouts();
     let frames = board.display_frames();
-    !frames.is_empty()
-        && at_rec(board, readiness).unwrap_or(false)
-        && frames.iter().any(|frame| drawn(&frame.rgba))
+    !frames.is_empty() && frames.iter().any(|frame| drawn(&frame.rgba))
 }

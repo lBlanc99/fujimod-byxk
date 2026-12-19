@@ -15,6 +15,7 @@ use fujimod_emulator_cpu::{
     Clock, Cpu, Exit, FastMmioRead, Hint, MProfileAction, MProfileObservation, Register, arm::thumb,
 };
 use fujimod_emulator_devices::Host;
+use fujimod_emulator_devices::graphics::scanout::ScanoutDemand;
 use serde_json::Value;
 use std::any::Any;
 use std::sync::Arc;
@@ -156,6 +157,7 @@ pub(super) struct WorkerSide {
     profile: Option<ProfileSlot>,
     core: usize,
     irq_changed: bool,
+    scanout_demand: ScanoutDemand,
 }
 impl Proxy for WorkerSide {
     fn cancel_proxy(&mut self) {
@@ -172,6 +174,9 @@ impl Side for WorkerSide {
     }
     fn compute_workers(&self) -> usize {
         0
+    }
+    fn scanout_requested(&self, output: usize) -> bool {
+        self.scanout_demand.requested(output)
     }
     fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
         self.ram.read(address, out)
@@ -257,6 +262,12 @@ impl Host for WorkerSide {
         self.pending.push(PendingEffect::Scanout(frame));
         Ok(())
     }
+    fn scanout_requested(&self, output: usize) -> bool {
+        self.scanout_demand.requested(output)
+    }
+    fn clear_scanout_request(&mut self, output: usize) {
+        self.scanout_demand.clear(output);
+    }
     fn output_status(&mut self, output: usize, state: Value) -> Result<(), String> {
         self.pending
             .push(PendingEffect::OutputStatus { output, state });
@@ -289,6 +300,7 @@ impl WorkerDomain {
         windows: &[DomainWindow],
         at: Clock,
         profile: Option<ProfileSlot>,
+        scanout_demand: ScanoutDemand,
     ) -> Self {
         let core = domain.core();
         Self {
@@ -302,6 +314,7 @@ impl WorkerDomain {
                 profile,
                 core,
                 irq_changed: false,
+                scanout_demand,
             },
             published: windows
                 .iter()

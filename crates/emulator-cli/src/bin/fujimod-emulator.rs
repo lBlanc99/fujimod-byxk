@@ -1517,6 +1517,8 @@ fn run_application(mut options: Boot) -> Result<Outcome, String> {
                 &mut sequences,
             )?;
             next_frame = Some(now.saturating_add((board.ticks_per_second / 30).max(1)));
+            // Ask for the frame the displays present before the next capture.
+            board.request_scanouts();
         }
         Ok(next_status
             .into_iter()
