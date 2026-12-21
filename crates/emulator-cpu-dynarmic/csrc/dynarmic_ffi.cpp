@@ -1183,14 +1183,14 @@ DynarmicInstance* dynarmic_create(const DynarmicCallbacks* callbacks, bool thumb
     conf.absolute_offset_page_table = !thumb_only;
     conf.timed_read32_cache = static_cast<Dynarmic::A32::TimedRead32Cache*>(callbacks->inline_read32);
     conf.page_table_pointer_mask_bits = 1;
-#if defined(__aarch64__) || defined(__x86_64__)
+#if defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64)
     if (thumb_only) {
         inst->code_watch_pages = std::make_unique<const std::uint64_t*[]>(UserConfig::NUM_PAGE_TABLE_ENTRIES);
         conf.code_watch_pages = inst->code_watch_pages.get();
         conf.page_table_pointer_mask_bits = 2;
     }
 #endif
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(_M_X64)
     // Peers raise the store guard before they reread bytes for a new code
     // watch; a direct store that raced one is reported (MemoryWriteObserved).
     conf.recheck_store_guard = thumb_only;
