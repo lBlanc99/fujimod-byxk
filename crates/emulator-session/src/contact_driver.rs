@@ -241,7 +241,7 @@ impl Driver {
                 if state.hold_ticks > 0 && !unchecked {
                     return Err("a checked contact pose has no hold time".into());
                 }
-                if state.ready.len() + state.expected.len() > 128 {
+                if state.ready.len() + state.expected.len() > 512 {
                     return Err("contact observation exceeds its bound".into());
                 }
                 for check in state.ready.iter().chain(&state.expected) {
