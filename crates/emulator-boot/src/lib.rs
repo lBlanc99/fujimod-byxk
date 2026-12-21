@@ -988,9 +988,12 @@ impl Camera {
         if self.xp4_inputs.is_none() {
             return Err("camera has no XP4 power switch input".into());
         }
-        let sw = self
+        let devices = self
             .session
             .definition
+            .get("devices")
+            .unwrap_or(&self.session.definition);
+        let sw = devices
             .get("power_switch")
             .ok_or("board definition declares no power_switch")?;
         let register = sw["register"]
@@ -1006,9 +1009,7 @@ impl Camera {
             .and_then(|v| u16::try_from(v).ok())
             .ok_or("power_switch declares no valid on/off bits")?;
         let base_pointer = format!("/power_spi/5/{register}");
-        let base: u16 = self
-            .session
-            .definition
+        let base: u16 = devices
             .pointer(&base_pointer)
             .and_then(serde_json::Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
