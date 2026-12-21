@@ -4036,11 +4036,11 @@ impl Cpu for Core {
         {
             self.execution_policy.set(policy);
             if self.model == Model::CortexA7 {
-                // Keep cycle-budget checks enabled on Cortex-A7 even in Interactive
-                // mode so spin-loops cannot overrun the multi-core budget and starve
-                // ADC/SPI dial and button polling.
                 unsafe {
-                    ffi::dynarmic_set_check_cycle_budget(self.inst, true);
+                    ffi::dynarmic_set_check_cycle_budget(
+                        self.inst,
+                        policy == fujimod_emulator_cpu::ExecutionPolicy::Exact,
+                    );
                 }
             }
             Ok(())
