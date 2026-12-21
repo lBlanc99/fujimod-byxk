@@ -1417,6 +1417,24 @@ fn xp4_session(
             rom_start,
             inputs.card_profile_header.as_deref(),
         )?;
+    } else if let Some(header) = inputs.card_profile_header.as_deref() {
+        let power_key = if definition.get("power_spi").is_some_and(|v| !v.is_null()) {
+            "power_spi"
+        } else {
+            "checksum_power_spi"
+        };
+        if let Some(regs) = definition
+            .get_mut(power_key)
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| arr.get_mut(5))
+            .and_then(Value::as_object_mut)
+        {
+            for (index, chunk) in header.chunks_exact(2).enumerate() {
+                let key = (0x30 + index).to_string();
+                let word = u16::from_le_bytes([chunk[0], chunk[1]]);
+                regs.insert(key, json!(word));
+            }
+        }
     }
     if let Some(card) = &inputs.second_card {
         second_slot(&mut definition, &resolved.reference.body.id, card)?;
