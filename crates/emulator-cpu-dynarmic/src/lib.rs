@@ -159,8 +159,17 @@ extern "C" fn batch_instruction(word: u32) -> u32 {
     if matches!(word & !0x1c0, 0xf108_0000 | 0xf10c_0000) && word & 0x1c0 != 0 {
         return 5;
     }
-    if (armv7a::mpidr_read(word) || armv7a::cbar_read(word)) && word >> 28 != 15 {
+    if word >> 28 != 15
+        && (armv7a::mpidr_read(word)
+            || armv7a::cbar_read(word)
+            || ((word >> 12) & 15 != 15
+                && (body & 0x0fff_0fff == 0x0e11_0f10
+                    || (body & 0x0fef_0f1f == 0x0e0d_0f10 && matches!((word >> 5) & 7, 1..=4)))))
+    {
         return 6;
+    }
+    if word >> 28 != 15 && body == 0x0320_f000 {
+        return 1;
     }
     if armv7a::exclusive_instruction(word) {
         if word == armv7a::CLREX {
