@@ -75,6 +75,8 @@ pub struct DynarmicCallbacks {
     pub guard_transfer: unsafe extern "C" fn(*mut c_void, u32, u32) -> bool,
     pub guard_thumb_transfer: unsafe extern "C" fn(*mut c_void, u32, u32),
     pub exclusive_fast: unsafe extern "C" fn(*mut c_void, u32, u32, u32, *mut u32) -> bool,
+    pub sev_fast: unsafe extern "C" fn(*mut c_void) -> bool,
+    pub dcache_mva_fast: unsafe extern "C" fn(*mut c_void, u32, u32) -> bool,
     pub mprofile_registers: DynarmicMProfileRegisters,
     pub read_code: unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> bool,
     pub read: unsafe extern "C" fn(*mut c_void, u32, u32) -> u64,
@@ -190,4 +192,5 @@ unsafe extern "C" {
     pub fn dynarmic_get_cpacr_guest_view(inst: *mut DynarmicInstance) -> u32;
     pub fn dynarmic_set_cache_ids(inst: *mut DynarmicInstance, l1d: u32, l1i: u32, l2: u32);
     pub fn dynarmic_set_check_cycle_budget(inst: *mut DynarmicInstance, enabled: bool);
+    pub fn dynarmic_set_irq_pending(inst: *mut DynarmicInstance, pending: bool);
 }

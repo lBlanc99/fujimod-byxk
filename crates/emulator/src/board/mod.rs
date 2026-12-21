@@ -2665,9 +2665,11 @@ impl Board {
             let cpu = &self.cpus[core];
             // The exact budget ends at the first device/DMA/processor event
             // or runnable-peer turn; those boundaries end the stable window.
+            // Serialized Interactive slices also run one processor at a time
+            // (`parallel.is_none()`), so no peer can mutate RAM during the slice.
             let stable = {
                 let state = self.state.borrow();
-                state.loop_window()
+                (state.loop_window() || (state.parallel.is_none() && state.bus.loop_window()))
                     && state.entry_points[core].is_empty()
                     && !state.memory.watching_writes()
             };
@@ -4080,8 +4082,7 @@ impl State {
     /// waits in WFE and no window shares events, so a run's SEVs may complete
     /// in the engine and be latched when it returns.
     fn send_event_is_quiet(&self) -> bool {
-        self.execution_policy == ExecutionPolicy::Exact
-            && self.parallel.is_none()
+        self.parallel.is_none()
             && self.window_events.is_none()
             && !self.waiting_event.contains(&true)
     }
@@ -4821,8 +4822,7 @@ impl State {
         Ok(())
     }
     fn device_read_anchor(&self, core: usize) -> Option<fujimod_emulator_cpu::DeviceReadAnchor> {
-        if self.execution_policy != ExecutionPolicy::Exact
-            || self.parallel.is_some()
+        if self.parallel.is_some()
             || self.timeline.lags()[core] != 0
             || self.aprofile[core].is_some()
             || self.mprofile[core].is_some()
@@ -5124,6 +5124,9 @@ impl State {
         }
         self.memory_access = value.is_some();
         self.timeline.synchronize(core)?;
+        if let Some(epoch) = self.parallel.as_mut() {
+            epoch.synchronize(core);
+        }
         let use_publication = value.is_none()
             && !binding.published_reads.is_empty()
             && self.execution_policy == ExecutionPolicy::Interactive

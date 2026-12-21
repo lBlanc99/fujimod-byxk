@@ -41,6 +41,7 @@ enum Mapping {
         bytes: usize,
         callbacks: Mmio,
         project: Option<DeviceReadProjection>,
+        shared_id: Option<u16>,
         /// Device offset of the mapping's first byte: nonzero for the part of
         /// a window above a page that `unmap` took out of it.
         bias: u64,
@@ -71,12 +72,14 @@ impl Mapping {
             Self::Mmio {
                 callbacks,
                 project,
+                shared_id,
                 bias,
                 ..
             } => Self::Mmio {
                 bytes,
                 callbacks,
                 project,
+                shared_id,
                 bias: bias + delta as u64,
             },
         }
@@ -139,11 +142,18 @@ fn coprocessor_unanswered(word: u32, rprofile: bool) -> bool {
 
 extern "C" fn batch_instruction(word: u32) -> u32 {
     let body = word & 0x0fff_ffff;
-    if matches!(word & !15, 0xf57ff040 | 0xf57ff050) {
+    if matches!(word & !15, 0xf57ff040 | 0xf57ff050 | 0xf57ff060) {
         return 1;
     }
     if armv7a::data_cache_set_way(word) {
         return 4;
+    }
+    if word >> 28 != 15
+        && body & 0x0fff_0ff0 == 0x0e07_0f30
+        && matches!(word & 15, 6 | 10 | 11 | 14)
+        && (word >> 12) & 15 != 15
+    {
+        return 14;
     }
     // CPSIE and CPSID without a mode change never switch register banks.
     if matches!(word & !0x1c0, 0xf108_0000 | 0xf10c_0000) && word & 0x1c0 != 0 {
@@ -172,8 +182,14 @@ extern "C" fn batch_instruction(word: u32) -> u32 {
         }
         return 0;
     }
+    if word >> 28 != 15 && body == 0x0320_f004 {
+        return 15;
+    }
     if word >> 28 == 15 || armv7a::framework_instruction(word) || loops::is_self_branch(word) {
         return 0;
+    }
+    if body & 0x0fff_fff0 == 0x0121_f000 && body & 15 != 15 {
+        return 13;
     }
     if body & 0x0f00_0e10 == 0x0e00_0a00 {
         // VFP data processing. The host step checks FPEXC and the CPACR
@@ -347,6 +363,7 @@ struct PreparedMmio {
     callbacks: Mmio,
     offset: u64,
     project: Option<DeviceReadProjection>,
+    shared_id: Option<u16>,
 }
 
 enum NativeAccess {
@@ -382,12 +399,14 @@ impl NativePage {
                 bytes,
                 callbacks,
                 project,
+                shared_id,
                 bias,
             } if access != Access::Fetch && end <= bytes => {
                 Some(NativeAccess::Mmio(PreparedMmio {
                     callbacks,
                     offset: bias + mapped_offset as u64,
                     project,
+                    shared_id,
                 }))
             }
             _ => None,
@@ -562,6 +581,8 @@ struct CoreShared {
     exclusive: RefCell<Option<BoardExclusive>>,
     /// SEVs the board lets this engine complete (`armv7a::SendEvents`).
     send_events: RefCell<Option<Arc<armv7a::SendEvents>>>,
+    window_events: RefCell<Option<Arc<events::WindowEvents>>>,
+    shared_mmio: RefCell<Vec<Arc<dyn SharedMmio>>>,
     observe_exclusive_stores: Cell<bool>,
     #[cfg(test)]
     inlined_exclusives: Cell<u64>,
@@ -2429,7 +2450,6 @@ impl CoreShared {
         prepared: PreparedMmio,
         elapsed: Option<u64>,
     ) -> Option<u64> {
-        let project = prepared.project?;
         let anchor = self.read_anchor.get()?;
         let entries = self
             .native_base
@@ -2438,7 +2458,12 @@ impl CoreShared {
         let relative = entries.checked_sub(anchor.entries)?;
         self.flush_direct_read();
         let at = anchor.clock.after(relative).ok()?.now;
-        let read = unsafe { project(prepared.offset, 4, at, prepared.callbacks.data) }?;
+        let read = if let Some(shared_id) = prepared.shared_id {
+            self.shared_mmio.borrow()[shared_id as usize].project_read(at, prepared.offset, 4)?
+        } else {
+            let project = prepared.project?;
+            unsafe { project(prepared.offset, 4, at, prepared.callbacks.data) }?
+        };
         if let Some(window) = read.window
             && let Ok(entry_limit) =
                 anchor
@@ -2742,6 +2767,34 @@ impl CoreShared {
                         {
                             self.projected_reads.set(self.projected_reads.get() + 1);
                             return value;
+                        }
+                        if transfer.is_none()
+                            && let Some(shared_id) = prepared.shared_id
+                            && let Some(clock) = self.guest_clock.get()
+                        {
+                            let used = elapsed.or_else(|| {
+                                let rem = unsafe {
+                                    ffi::dynarmic_access_ticks_remaining(self.inst.get())
+                                };
+                                (rem != u64::MAX)
+                                    .then(|| self.native_budget.get().saturating_sub(rem))
+                            });
+                            if let Some(used) = used
+                                && let Ok(at) =
+                                    clock.after(self.native_base.get() + self.entered_at(used))
+                            {
+                                self.account_read_window();
+                                let port = self.shared_mmio.borrow()[shared_id as usize].clone();
+                                if let Some(Ok((value, stop))) =
+                                    port.access_native(at.now, prepared.offset, size as u32, output)
+                                {
+                                    if stop {
+                                        self.stopped.set(true);
+                                        unsafe { ffi::dynarmic_halt_after_access(self.inst.get()) };
+                                    }
+                                    return value;
+                                }
+                            }
                         }
                         self.replay_mmio.set(Some(prepared));
                         None
@@ -3091,6 +3144,8 @@ impl Core {
             rprofile: profile.map(rprofile::Profile::new).transpose()?,
             exclusive: RefCell::new(None),
             send_events: RefCell::new(None),
+            window_events: RefCell::new(None),
+            shared_mmio: RefCell::new(Vec::new()),
             observe_exclusive_stores: Cell::new(false),
             #[cfg(test)]
             inlined_exclusives: Cell::new(0),
@@ -3177,6 +3232,8 @@ impl Core {
             guard_transfer: Self::guard_transfer,
             guard_thumb_transfer: Self::guard_thumb_transfer,
             exclusive_fast: Self::exclusive_fast,
+            sev_fast: Self::sev_fast,
+            dcache_mva_fast: Self::dcache_mva_fast,
             mprofile_registers: mprofile::Registers::native_fields(&mprofile),
             read_code: Self::read_code,
             read: Self::read,
@@ -3299,6 +3356,7 @@ impl Core {
         bytes: usize,
         callbacks: Mmio,
         project: Option<DeviceReadProjection>,
+        shared: Option<Arc<dyn SharedMmio>>,
     ) -> Result<(), String> {
         if self
             .shared
@@ -3310,12 +3368,19 @@ impl Core {
         }
         self.shared.mapping_changed();
         self.shared.thumb_fast_reads.borrow_mut().remove(&address);
+        let shared_id = shared.map(|port| {
+            let mut ports = self.shared.shared_mmio.borrow_mut();
+            let id = u16::try_from(ports.len()).expect("too many shared MMIO ports");
+            ports.push(port);
+            id
+        });
         self.shared.mappings.borrow_mut().insert(
             address,
             Mapping::Mmio {
                 bytes,
                 callbacks,
                 project,
+                shared_id,
                 bias: 0,
             },
         );
@@ -3620,6 +3685,39 @@ impl Core {
             .transfer
             .set(Some(GuardedTransfer::Start { word, base }));
         true
+    }
+
+    unsafe extern "C" fn sev_fast(user_data: *mut c_void) -> bool {
+        let shared = unsafe { &*user_data.cast::<CoreShared>() };
+        if shared
+            .window_events
+            .borrow()
+            .as_ref()
+            .is_some_and(|events| events.active() && events.try_send(None))
+        {
+            return true;
+        }
+        shared
+            .send_events
+            .borrow()
+            .as_ref()
+            .is_some_and(|events| events.complete())
+    }
+
+    unsafe extern "C" fn dcache_mva_fast(user_data: *mut c_void, word: u32, mva: u32) -> bool {
+        let shared = unsafe { &*user_data.cast::<CoreShared>() };
+        let crm = word & 15;
+        let access = if crm == 6 || crm == 14 {
+            Access::Write
+        } else {
+            Access::Read
+        };
+        if let Some((_, NativeAccess::Ram(pointer, _))) = shared.native_page(mva, 1, access) {
+            shared.install_inline_page(mva, pointer, access);
+            true
+        } else {
+            false
+        }
     }
 
     unsafe extern "C" fn exclusive_fast(
@@ -4242,6 +4340,7 @@ impl Cpu for Core {
         events: Arc<events::WindowEvents>,
         core: usize,
     ) -> Result<(), String> {
+        self.shared.window_events.replace(Some(events.clone()));
         self.window_events.replace(Some((events, core)));
         Ok(())
     }
@@ -4640,7 +4739,7 @@ impl Cpu for Core {
     }
 
     unsafe fn map_mmio(&self, address: u64, bytes: usize, callbacks: Mmio) -> Result<(), String> {
-        self.install_mmio(address, bytes, callbacks, None)
+        self.install_mmio(address, bytes, callbacks, None, None)
     }
 
     unsafe fn map_mmio_fast(
@@ -4650,7 +4749,7 @@ impl Cpu for Core {
         callbacks: Mmio,
         mut fast_reads: Vec<FastMmioRead>,
     ) -> Result<(), String> {
-        self.install_mmio(address, bytes, callbacks, None)?;
+        self.install_mmio(address, bytes, callbacks, None, None)?;
         if self.model == Model::CortexM4 && !fast_reads.is_empty() {
             fast_reads.sort_by_key(|read| read.register_offset);
             self.shared
@@ -4669,7 +4768,26 @@ impl Cpu for Core {
         mut fast_reads: Vec<FastMmioRead>,
         project: DeviceReadProjection,
     ) -> Result<(), String> {
-        self.install_mmio(address, bytes, callbacks, Some(project))?;
+        self.install_mmio(address, bytes, callbacks, Some(project), None)?;
+        if self.model == Model::CortexM4 && !fast_reads.is_empty() {
+            fast_reads.sort_by_key(|read| read.register_offset);
+            self.shared
+                .thumb_fast_reads
+                .borrow_mut()
+                .insert(address, fast_reads);
+        }
+        Ok(())
+    }
+
+    unsafe fn map_mmio_shared(
+        &self,
+        address: u64,
+        bytes: usize,
+        callbacks: Mmio,
+        mut fast_reads: Vec<FastMmioRead>,
+        shared: Arc<dyn SharedMmio>,
+    ) -> Result<(), String> {
+        self.install_mmio(address, bytes, callbacks, None, Some(shared))?;
         if self.model == Model::CortexM4 && !fast_reads.is_empty() {
             fast_reads.sort_by_key(|read| read.register_offset);
             self.shared
@@ -4862,6 +4980,7 @@ impl Cpu for Core {
             let must_step = std::mem::take(&mut replay) || tail;
             if !must_step && allow_batch && !self.shared.device_accessed.get() && remaining() >= 2 {
                 let mut executed = 0;
+                unsafe { ffi::dynarmic_set_irq_pending(self.inst, self.irq.get()) };
                 self.shared.native_base.set(self.last_progress.get());
                 self.shared.native_budget.set(remaining());
                 self.shared.batching.set(true);

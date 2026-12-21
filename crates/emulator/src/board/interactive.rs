@@ -177,6 +177,14 @@ impl Epoch {
         self.advanced = furthest;
         Ok(delta)
     }
+    /// A device access stalls a lagging processor up to the epoch frontier,
+    /// matching `Timeline::synchronize` so its later entries elapse virtual time
+    /// instead of re-reading a frozen clock while catching up to peers.
+    pub(super) fn synchronize(&mut self, core: usize) {
+        if self.fixed_end.is_none() && self.progress[core] < self.advanced {
+            self.progress[core] = self.advanced;
+        }
+    }
 }
 
 struct Entry {

@@ -44,6 +44,7 @@ fn processors_keep_the_choices_their_soc_profiles_held() {
         })
     );
     assert_eq!(xp4.pmu_cycles_per_tick, Some(24));
+    assert_eq!(xp4.parallel_windows, Some(75_000));
 
     let xp5 = emulation("xp5");
     assert_eq!(xp5.cpu_model, "Cortex-A53");

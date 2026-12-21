@@ -273,6 +273,10 @@ public:
         self->callbacks.guard_thumb_transfer(self->callbacks.user_data, instruction, base);
     }
 
+    static void ExecuteMsrCpsrC(std::uint64_t ctx, std::uint64_t rm_val, std::uint64_t);
+    static void ExecuteDcacheMva(std::uint64_t ctx, std::uint64_t word, std::uint64_t mva);
+    static void ExecuteSev(std::uint64_t ctx, std::uint64_t, std::uint64_t);
+
     bool PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) override;
 
     std::uint8_t* ram_read_ptr(VAddr vaddr, size_t size) const;
@@ -453,6 +457,7 @@ struct DynarmicInstance {
     uint32_t translation_context = 0;
     uint32_t exclusive_result = 0;
     bool exclusive_replay = false;
+    bool irq_pending = false;
 
     ~DynarmicInstance() {
         jit.reset();
@@ -552,6 +557,51 @@ void UserCallbacksImpl::GuardTransfer(std::uint64_t ctx, std::uint64_t word, std
     const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
     self->instance->guard_transfer_pending =
         self->callbacks.guard_transfer(self->callbacks.user_data, word, base);
+}
+
+void UserCallbacksImpl::ExecuteMsrCpsrC(std::uint64_t ctx, std::uint64_t rm_val, std::uint64_t) {
+    const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
+    const uint32_t cpsr = self->instance->jit->Cpsr();
+    const uint32_t val = static_cast<uint32_t>(rm_val);
+    if ((val & 0x3fu) != (cpsr & 0x3fu)) {
+        self->instance->exclusive_replay = true;
+        self->instance->exit_reason = DYNARMIC_EXIT_REASON_REPLAY;
+        self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+        return;
+    }
+    const uint32_t next_cpsr = (cpsr & ~0x1c0u) | (val & 0x1c0u);
+    if (next_cpsr != cpsr) {
+        self->instance->jit->SetCpsr(next_cpsr);
+        if ((cpsr & 0x80u) != 0 && (next_cpsr & 0x80u) == 0 && self->instance->irq_pending) {
+            self->instance->exit_reason = DYNARMIC_EXIT_REASON_INTERRUPT_RECHECK;
+            self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+        }
+    }
+}
+
+void UserCallbacksImpl::ExecuteDcacheMva(std::uint64_t ctx, std::uint64_t word, std::uint64_t mva) {
+    const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
+    const uint32_t crm = static_cast<uint32_t>(word) & 15u;
+    const bool need_write = (crm == 6u || crm == 14u);
+    const uint32_t addr = static_cast<uint32_t>(mva);
+    const uintptr_t entry = reinterpret_cast<uintptr_t>(
+        self->instance->tables[0][addr >> UserConfig::PAGE_BITS]);
+    if (!entry || (need_write && (entry & 1u) != 0)) {
+        if (!self->callbacks.dcache_mva_fast(self->callbacks.user_data, static_cast<uint32_t>(word), addr)) {
+            self->instance->exclusive_replay = true;
+            self->instance->exit_reason = DYNARMIC_EXIT_REASON_REPLAY;
+            self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+        }
+    }
+}
+
+void UserCallbacksImpl::ExecuteSev(std::uint64_t ctx, std::uint64_t, std::uint64_t) {
+    const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
+    if (!self->callbacks.sev_fast(self->callbacks.user_data)) {
+        self->instance->exclusive_replay = true;
+        self->instance->exit_reason = DYNARMIC_EXIT_REASON_REPLAY;
+        self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+    }
 }
 
 void UserCallbacksImpl::ExecuteExclusive(std::uint64_t ctx, std::uint64_t word_and_orig_rd, std::uint64_t rt_and_addr) {
@@ -800,7 +850,7 @@ bool UserCallbacksImpl::PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) {
         return true;
     };
     uint32_t kind = word ? callbacks.batch_instruction(*word) : 0;
-    if (kind >= 4 && kind <= 6 && (instance->jit->Cpsr() & 31) == 0x10) kind = 0;
+    if (((kind >= 4 && kind <= 6) || kind == 13 || kind == 14) && (instance->jit->Cpsr() & 31) == 0x10) kind = 0;
     if (!instance->watched_pcs.empty()
         && std::binary_search(instance->watched_pcs.begin(), instance->watched_pcs.end(),
             static_cast<std::uint32_t>(pc))) {
@@ -874,6 +924,38 @@ bool UserCallbacksImpl::PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) {
         ir.CallHostFunction(&fujimod_dynarmic_exclusive,
             ir.Imm64(reinterpret_cast<uintptr_t>(this)), arg2, arg3);
         ir.SetRegister(rd, ir.LoadHostU32(&instance->exclusive_result));
+        ir.current_location = next;
+        ir.block.CycleCount()++;
+        ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::LinkBlock{next}});
+        return false;
+    }
+    if (kind == 13 || kind == 14 || kind == 15) {
+        const auto next = ir.current_location.AdvancePC(4);
+        const auto cond = static_cast<Dynarmic::IR::Cond>(*word >> 28);
+        if (cond != Dynarmic::IR::Cond::AL) {
+            ir.block.SetCondition(cond);
+            ir.block.SetConditionFailedLocation(next);
+            ir.block.ConditionFailedCycleCount() = 1;
+        }
+        ir.BranchWritePC(ir.Imm32(next.PC()));
+        if (kind == 13) {
+            const auto rm = static_cast<Reg>(*word & 15);
+            ir.CallHostFunction(&UserCallbacksImpl::ExecuteMsrCpsrC,
+                ir.Imm64(reinterpret_cast<uintptr_t>(this)),
+                ir.ZeroExtendWordToLong(ir.GetRegister(rm)),
+                ir.Imm64(0));
+        } else if (kind == 14) {
+            const auto rt = static_cast<Reg>((*word >> 12) & 15);
+            ir.CallHostFunction(&UserCallbacksImpl::ExecuteDcacheMva,
+                ir.Imm64(reinterpret_cast<uintptr_t>(this)),
+                ir.Imm64(*word),
+                ir.ZeroExtendWordToLong(ir.GetRegister(rt)));
+        } else {
+            ir.CallHostFunction(&UserCallbacksImpl::ExecuteSev,
+                ir.Imm64(reinterpret_cast<uintptr_t>(this)),
+                ir.Imm64(0),
+                ir.Imm64(0));
+        }
         ir.current_location = next;
         ir.block.CycleCount()++;
         ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::LinkBlock{next}});
@@ -1043,7 +1125,9 @@ DynarmicInstance* dynarmic_create(const DynarmicCallbacks* callbacks, bool thumb
     conf.detect_misaligned_access_via_page_table = 16 | 32 | 64;
     conf.only_detect_misalignment_via_page_table_on_page_boundary = true;
     conf.check_halt_on_memory_access = true;
-    conf.optimizations = conf.optimizations & ~Dynarmic::OptimizationFlag::ReturnStackBuffer;
+    if (thumb_only) {
+        conf.optimizations = conf.optimizations & ~Dynarmic::OptimizationFlag::ReturnStackBuffer;
+    }
     conf.enable_cycle_counting = true;
     conf.check_cycle_budget = true;
     conf.guard_native_writes = true;
@@ -1070,8 +1154,9 @@ DynarmicInstance* dynarmic_create(const DynarmicCallbacks* callbacks, bool thumb
         }
     }
 #if defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64)
-    // The worker serves Thumb callbacks at the recorded instruction position.
-    conf.record_access_position = thumb_only;
+    // Record access tick/PC in slow-path memory callbacks so inline worker MMIO
+    // can serve accesses without aborting out of the JIT.
+    conf.record_access_position = true;
 #endif
     conf.hook_hint_instructions = true;
     conf.hook_isb = false;
@@ -1111,6 +1196,12 @@ void dynarmic_set_check_cycle_budget(DynarmicInstance* inst, bool enabled) {
     inst->jit->ObserveStores(inst->observe_stores);
     inst->jit->SetStoreGuard(inst->store_guard);
 #endif
+}
+
+void dynarmic_set_irq_pending(DynarmicInstance* inst, bool pending) {
+    if (inst) {
+        inst->irq_pending = pending;
+    }
 }
 
 void dynarmic_destroy(DynarmicInstance* inst) {

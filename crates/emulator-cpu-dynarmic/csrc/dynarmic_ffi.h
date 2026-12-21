@@ -46,6 +46,8 @@ typedef struct DynarmicCallbacks {
     bool (*guard_transfer)(void*, uint32_t, uint32_t);
     void (*guard_thumb_transfer)(void*, uint32_t, uint32_t);
     bool (*exclusive_fast)(void*, uint32_t, uint32_t, uint32_t, uint32_t*);
+    bool (*sev_fast)(void*);
+    bool (*dcache_mva_fast)(void*, uint32_t, uint32_t);
     DynarmicMProfileRegisters mprofile_registers;
     bool (*read_code)(void*, uint32_t, uint32_t*);
     uint64_t (*read)(void*, uint32_t, uint32_t);
@@ -119,6 +121,7 @@ uint32_t dynarmic_get_cp15(DynarmicInstance* inst, uint32_t opc1, uint32_t crn, 
 uint32_t dynarmic_get_cpacr_guest_view(DynarmicInstance* inst);
 void dynarmic_set_cache_ids(DynarmicInstance* inst, uint32_t l1d, uint32_t l1i, uint32_t l2);
 void dynarmic_set_check_cycle_budget(DynarmicInstance* inst, bool enabled);
+void dynarmic_set_irq_pending(DynarmicInstance* inst, bool pending);
 
 #ifdef __cplusplus
 }

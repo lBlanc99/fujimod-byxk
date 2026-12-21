@@ -10,6 +10,7 @@
     "denominator": 1
   },
   "pmu_cycles_per_tick": 24,
+  "parallel_windows": 75000,
   "gui_execution_policy": "interactive",
   "gui_camera_settings": {
     "language": "en",
