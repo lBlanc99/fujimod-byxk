@@ -2145,6 +2145,11 @@ impl Board {
     fn outputs_state(&self) -> PyResult<String> {
         serde_json::to_string(&self.board()?.outputs_state()).map_err(|e| error(e.to_string()))
     }
+    /// Ask the display outputs for their next presented frame.
+    fn request_scanouts(&self) -> PyResult<()> {
+        self.board()?.request_scanouts();
+        Ok(())
+    }
     /// The frame each scanning output shows now, as
     /// (output, sequence, width, height, RGBA bytes).
     fn display_frames<'py>(&self, py: Python<'py>) -> PyResult<Vec<Frame<'py>>> {

@@ -377,6 +377,7 @@ pub(super) fn open_startup(
             outputs,
             card_write_back,
         }),
+        #[cfg(all(feature = "xp5-startup", not(target_arch = "wasm32")))]
         xp4_inputs: None,
     })
 }

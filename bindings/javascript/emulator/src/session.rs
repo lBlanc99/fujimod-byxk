@@ -374,6 +374,7 @@ impl Session {
             until: Some(until),
         };
         self.mark_input(&input)?;
+        self.core.board.request_scanouts();
         let result = self.apply_input(input);
         if result.is_err() {
             self.failed = true;

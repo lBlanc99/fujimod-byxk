@@ -1466,6 +1466,7 @@ pub fn open(resolved: ResolvedConfiguration, inputs: StartupInputs) -> Result<Ca
                 quantum,
                 #[cfg(feature = "xp5-loader")]
                 xp5: None,
+                #[cfg(all(feature = "xp5-startup", not(target_arch = "wasm32")))]
                 xp4_inputs: started.xp4_inputs,
             })
         }

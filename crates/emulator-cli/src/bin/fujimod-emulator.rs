@@ -1439,7 +1439,7 @@ fn run_application(mut options: Boot) -> Result<Outcome, String> {
     let status_period =
         status.map(|duration| boot::host::duration_ticks(duration, started.ticks_per_second));
     let mut next_status = status_period.map(|_| start);
-    let mut next_frame = output.as_ref().map(|_| start);
+    let mut next_frame = (output.is_some() || screenshot.is_some()).then_some(start);
     let mut sequences = BTreeMap::new();
     let mut state = started.run_with(instructions, duration, |board| {
         let (counts, now) = board.progress();
@@ -1511,11 +1511,9 @@ fn run_application(mut options: Boot) -> Result<Outcome, String> {
                 .map(|period| now.saturating_add(period));
         }
         if next_frame.is_some_and(|at| at <= now) {
-            frames.capture(
-                output.as_deref().unwrap(),
-                board.display_frames(),
-                &mut sequences,
-            )?;
+            if let Some(directory) = output.as_deref() {
+                frames.capture(directory, board.display_frames(), &mut sequences)?;
+            }
             next_frame = Some(now.saturating_add((board.ticks_per_second / 30).max(1)));
             // Ask for the frame the displays present before the next capture.
             board.request_scanouts();
