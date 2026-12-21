@@ -981,22 +981,40 @@ impl Camera {
         self.xp4_inputs.as_ref()
     }
 
-    /// Move the XP4 power-controller switch bit (power-peer register 0, bit 10:
-    /// 0 = ON, 1 = OFF on X-T3 5.11), preserving the rest of the declared word.
+    /// Move the XP4 power-controller switch bits declared in the board's
+    /// `power_switch` catalog fact, preserving the rest of the declared word.
     #[cfg(all(feature = "xp5-startup", not(target_arch = "wasm32")))]
     pub fn set_xp4_power_switch(&mut self, on: bool) -> Result<(), String> {
         if self.xp4_inputs.is_none() {
             return Err("camera has no XP4 power switch input".into());
         }
+        let sw = self
+            .session
+            .definition
+            .get("power_switch")
+            .ok_or("board definition declares no power_switch")?;
+        let register = sw["register"]
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or("power_switch declares no valid register")?;
+        let mask = sw["mask"]
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .ok_or("power_switch declares no valid mask")?;
+        let state_bits = sw[if on { "on" } else { "off" }]
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .ok_or("power_switch declares no valid on/off bits")?;
+        let base_pointer = format!("/power_spi/5/{register}");
         let base: u16 = self
             .session
             .definition
-            .pointer("/power_spi/5/0")
+            .pointer(&base_pointer)
             .and_then(serde_json::Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
-            .unwrap_or(0xfbab);
-        let value = if on { base & !0x0400 } else { base | 0x0400 };
-        fujimod_emulator_xp4_board::shared::set_power_input(&mut self.session, 0, value)
+            .ok_or_else(|| format!("board definition declares no base word at {base_pointer}"))?;
+        let value = (base & !mask) | (state_bits & mask);
+        fujimod_emulator_xp4_board::shared::set_power_input(&mut self.session, register, value)
     }
 
     /// Snapshot the XP4 internal NOR flash medium so a cold power cycle preserves
@@ -1107,15 +1125,14 @@ pub fn boot_rom_use(resolved: &ResolvedConfiguration) -> Result<BootRomUse, Stri
     Ok(match startup_path(resolved)? {
         StartupPath::Exr2 => exr2_rom_use(resolved)?,
         StartupPath::Application => {
-            if resolved.reference.soc.id == "xp4"
-                && fujimod_catalog::reference::ReferenceCatalog::bundled()
-                    .ok()
-                    .and_then(|catalog| {
-                        catalog
-                            .rom_start(&resolved.configuration.firmware_id)
-                            .cloned()
-                    })
-                    .is_some()
+            if fujimod_catalog::reference::ReferenceCatalog::bundled()
+                .ok()
+                .and_then(|catalog| {
+                    catalog
+                        .rom_start(&resolved.configuration.firmware_id)
+                        .cloned()
+                })
+                .is_some()
             {
                 BootRomUse::Optional
             } else {

@@ -4437,6 +4437,25 @@
         },
         {
           "additionalProperties": false,
+          "description": "Main power-hold output word: writing 0 releases power and turns the board off.",
+          "properties": {
+            "basis": {
+              "description": "Evidence for this device selection.",
+              "type": "string"
+            },
+            "model": {
+              "const": "power_hold",
+              "type": "string"
+            }
+          },
+          "required": [
+            "model",
+            "basis"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Address that only discards reads.",
           "properties": {
             "basis": {
@@ -29907,6 +29926,17 @@
           "description": "Declared inputs.",
           "type": "object"
         },
+        "power_switch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResetPowerSwitch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Declared external power-switch word, when the controller carries one."
+        },
         "rtc_basis": {
           "description": "Declared rtc basis.",
           "type": "string"
@@ -29925,6 +29955,48 @@
         "inputs",
         "rtc_basis",
         "rtc_ticks_per_second"
+      ],
+      "type": "object"
+    },
+    "ResetPowerSwitch": {
+      "additionalProperties": false,
+      "description": "A power-controller input word bit pattern moved by the external power switch.",
+      "properties": {
+        "basis": {
+          "description": "Declared basis.",
+          "type": "string"
+        },
+        "mask": {
+          "description": "Bits the switch drives.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "off": {
+          "description": "Masked bits that select power off.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on": {
+          "description": "Masked bits that select power on.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "register": {
+          "description": "Word the switch moves.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "basis",
+        "register",
+        "mask",
+        "on",
+        "off"
       ],
       "type": "object"
     },
@@ -31236,6 +31308,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "height": {
+          "description": "Touch panel coordinate height, when declared.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "input_ready_irq": {
           "description": "Interrupt line raised for each input-ready edge.",
           "format": "uint32",
@@ -31275,6 +31357,16 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "width": {
+          "description": "Touch panel coordinate width, when declared.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "writable_registers": {
           "description": "Registers that accept writes, including the mode and restart registers.",

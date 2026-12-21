@@ -1491,9 +1491,9 @@ fn xp4_session(
     }
     if inputs.execution_policy == fujimod_emulator_cpu::ExecutionPolicy::Interactive
         && definition.get("parallel_windows").is_none()
+        && let Some(width) = resolved.processor_emulation()?.parallel_windows
     {
-        // 75,000 ticks (~1.39 ms at 54 MHz) matches the XP4 parallel-window width.
-        definition["parallel_windows"] = json!(75_000u64);
+        definition["parallel_windows"] = json!(width);
     }
     let devices = serde_json::from_value::<xp4::Definition>(definition.clone())
         .map_err(|error| format!("XP4 board definition: {error}"))?;
@@ -1724,26 +1724,14 @@ fn apply_xp4_rom_boot(
         }
     }
 
-    if let Ok(soc_json) = serde_json::to_value(soc)
-        && let Some(cycles) = soc_json
-            .pointer("/hardware/emulation/pmu_cycles_per_tick")
-            .and_then(Value::as_u64)
-    {
+    if let Some(cycles) = resolved.processor_emulation()?.pmu_cycles_per_tick {
         definition["pmu_cycles_per_tick"] = json!(cycles);
     }
 
-    let window: Vec<u32> = (2u32..10u32).map(|i| 1 | (i << 1)).collect();
-    definition["storage_mapped_read"] = json!({
-        "states": [
-            {"control": [0x0078_0071u32, 0x0008_0041u32], "clock": 0x0800_000bu32, "mode": 0x0010_1002u32, "samples": window, "pad": true},
-            {"control": [0x0078_0071u32, 0x0008_0041u32], "clock": 0x13u32, "mode": 0x0010_1003u32, "samples": window, "pad": true},
-            {"control": [0xffff_ffffu32, 0u32], "clock": 0x13u32, "mode": 0x0010_1003u32, "samples": [0u32], "pad": false},
-            {"control": [0x0078_0078u32, 0x48u32], "clock": 0x1003_34fdu32, "mode": 0x0011_1003u32, "samples": [1u32], "pad": true},
-            {"control": [0x0078_0070u32, 0x0008_0040u32], "clock": 0x1003_38ccu32, "mode": 0x0011_1003u32, "samples": [5u32], "pad": true}
-        ],
-        "miss_byte": 0xa5u8,
-        "pad": [0xfff4_108cu64, 0xffffu32, 0x5545u32]
-    });
+    if let Some(mapped) = &resolved.processor_emulation()?.storage_mapped_read {
+        definition["storage_mapped_read"] = serde_json::to_value(mapped)
+            .map_err(|error| format!("serialize storage_mapped_read: {error}"))?;
+    }
     Ok(())
 }
 

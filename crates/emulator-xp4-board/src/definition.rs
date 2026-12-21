@@ -34,6 +34,8 @@ pub struct Definition {
     /// Optional fixed-window size in ticks for parallel interactive execution.
     #[serde(default)]
     pub parallel_windows: Option<u64>,
+    #[serde(default)]
+    pub power_switch: Option<serde_json::Value>,
     /// Physically addressed RAM ranges where device access observes data-cache maintenance.
     #[serde(default)]
     pub coherent_ranges: Option<fujimod_emulator_cpu_unicorn::aprofile::CoherenceOptions>,
@@ -506,6 +508,8 @@ pub struct SensorExposure {
 #[serde(deny_unknown_fields)]
 pub struct CountdownDial {
     pub name: String,
+    #[serde(default)]
+    pub node: Option<String>,
     pub channel: usize,
     pub phase_ticks: u64,
     pub rest_phase: u8,
@@ -1025,6 +1029,8 @@ impl GicInitial {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ByteI2c {
+    #[serde(default)]
+    pub node: Option<String>,
     pub base: u64,
     pub irq: u32,
     pub profile: fujimod_emulator_xp4_io::i2c::Profile,

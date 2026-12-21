@@ -66,6 +66,105 @@
         "denominator"
       ],
       "type": "object"
+    },
+    "StorageMappedRead": {
+      "additionalProperties": false,
+      "description": "Controller and pad states under which mapped NOR reads return array data.",
+      "properties": {
+        "miss_byte": {
+          "description": "Byte returned when a mapped read misses.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pad": {
+          "description": "Pad register address, mask, and expected value.",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": "array"
+        },
+        "states": {
+          "description": "Accepted controller states.",
+          "items": {
+            "$ref": "#/$defs/StorageMappedReadState"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "states",
+        "miss_byte",
+        "pad"
+      ],
+      "type": "object"
+    },
+    "StorageMappedReadState": {
+      "additionalProperties": false,
+      "description": "One controller state under which mapped NOR reads return array data.",
+      "properties": {
+        "clock": {
+          "description": "Expected clock word.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "control": {
+          "description": "Expected controller words.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "mode": {
+          "description": "Expected mode word.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pad": {
+          "description": "Whether the declared pad word must match.",
+          "type": "boolean"
+        },
+        "samples": {
+          "description": "Valid sample-point values.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "control",
+        "clock",
+        "mode",
+        "samples",
+        "pad"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://fujimod.com/schemas/emulator-processor.schema.json",
@@ -112,6 +211,20 @@
       },
       "type": "array"
     },
+    "gui_camera_settings": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Default camera settings applied when opening this processor in the GUI.",
+      "type": "object"
+    },
+    "gui_execution_policy": {
+      "description": "Default GUI execution policy (`\"exact\"` or `\"interactive\"`), when declared.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "id": {
       "description": "Processor identity this document describes.",
       "type": "string"
@@ -138,6 +251,15 @@
       "description": "Memory-management model the emulator implements, when it has one.",
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "parallel_windows": {
+      "description": "Board ticks in each fixed interactive execution window, when declared.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
         "null"
       ]
     },
@@ -173,6 +295,17 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "storage_mapped_read": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StorageMappedRead"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Controller and pad states under which mapped NOR reads return array data."
     }
   },
   "required": [

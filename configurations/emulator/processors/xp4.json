@@ -10,6 +10,53 @@
     "denominator": 1
   },
   "pmu_cycles_per_tick": 24,
+  "parallel_windows": 75000,
+  "gui_execution_policy": "interactive",
+  "gui_camera_settings": {
+    "language": "en",
+    "setup": "done"
+  },
+  "storage_mapped_read": {
+    "states": [
+      {
+        "control": [7864433, 524353],
+        "clock": 134217739,
+        "mode": 1052674,
+        "samples": [5, 7, 9, 11, 13, 15, 17, 19],
+        "pad": true
+      },
+      {
+        "control": [7864433, 524353],
+        "clock": 19,
+        "mode": 1052675,
+        "samples": [5, 7, 9, 11, 13, 15, 17, 19],
+        "pad": true
+      },
+      {
+        "control": [4294967295, 0],
+        "clock": 19,
+        "mode": 1052675,
+        "samples": [0],
+        "pad": false
+      },
+      {
+        "control": [7864440, 72],
+        "clock": 268645629,
+        "mode": 1118211,
+        "samples": [1],
+        "pad": true
+      },
+      {
+        "control": [7864432, 524352],
+        "clock": 268646604,
+        "mode": 1118211,
+        "samples": [5],
+        "pad": true
+      }
+    ],
+    "miss_byte": 165,
+    "pad": [4294185100, 65535, 21829]
+  },
   "mmu": "Unicorn ARMv7-A CPU page-table walker; guest CP15 and page tables",
   "limits": [
     "Each core runs 6 instructions per 54 MHz device tick, estimated, not measured: a Cortex-A7 at roughly 1.2 GHz gives about 22 per tick at one instruction per cycle, and 6 is a quarter of that. At 24 the X-T3 5.11 boot reads the pointer at 0x18181ec before another core sets it (at 0x33bd548) and halts in the exception reporter; at 6 it reaches the first-start language menu."

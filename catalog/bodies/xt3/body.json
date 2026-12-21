@@ -720,6 +720,8 @@
             ],
             "input_ready_irq": 153,
             "ticks_per_second": 54000000,
+            "width": 720,
+            "height": 480,
             "basis": "Touch chip of X-T3 5.11 at seven-bit address 0x55 with 16-bit register addresses, high byte first. The writable registers are the 30 start-up configuration registers 0x1c02..0x1cd0 plus the mode register 0x1c00 (2 enables reports) and 0x1c08. The eleven-byte two-contact report starts at register 0, the heartbeat counter is register 0x1c06, and the input-ready edge is interrupt line 153. Contact IDs 1 and 2 and the 54 MHz virtual timebase are declared, not measured."
           }
         }
@@ -750,6 +752,13 @@
               "4": 695,
               "5": 2,
               "6": 0
+            },
+            "power_switch": {
+              "basis": "Power-controller input register 0 bit 10 is 0 when the X-T3 power switch is ON and 1 when OFF.",
+              "mask": 1024,
+              "off": 1024,
+              "on": 0,
+              "register": 0
             },
             "rtc_basis": "Explicit unset RTC: control32=0 (stopped), low/high seconds34/35=0. 10a3398 stops32, loads34/35, then starts32 with0x8000;10a3344 reads a stable low/high pair. After a guest start the counter advances from guest ticks at the declared54MHz timebase. Counter writes while running and unsupported alarm interrupts refuse; no software date globals are supplied.",
             "rtc_ticks_per_second": 54000000

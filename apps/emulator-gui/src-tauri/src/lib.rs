@@ -265,6 +265,7 @@ fn launch_camera(request: LaunchRequest) -> Result<(LaunchedCamera, Running), St
                         );
                     }
                 }
+                let emulation = resolved.processor_emulation()?;
                 let boot_request = fujimod_emulator_boot::Request {
                     update: fujimod_emulator_boot::FirmwareFile::Path(update),
                     boot_rom: request
@@ -281,26 +282,16 @@ fn launch_camera(request: LaunchRequest) -> Result<(LaunchedCamera, Running), St
                     application_plan: request.application_plan,
                     cards,
                     discovery: false,
-                    execution_policy: if resolved.reference.soc.id == "xp4" {
-                        ExecutionPolicy::Interactive
-                    } else {
-                        Default::default()
+                    execution_policy: match emulation.gui_execution_policy.as_deref() {
+                        Some("interactive") => ExecutionPolicy::Interactive,
+                        _ => Default::default(),
                     },
                     sd_card_transfer_ticks: None,
                     card_layout: None,
                     card_initialization_fault: None,
                     data_cache_checked: Vec::new(),
                     data_cache_timing: false,
-                    camera_settings: if resolved.reference.soc.id == "xp4" {
-                        [
-                            ("setup".to_owned(), "done".to_owned()),
-                            ("language".to_owned(), "en".to_owned()),
-                        ]
-                        .into_iter()
-                        .collect()
-                    } else {
-                        Default::default()
-                    },
+                    camera_settings: emulation.gui_camera_settings.clone(),
                     clock_seconds_2000: None,
                     scene: None,
                     access_point: None,
@@ -313,7 +304,7 @@ fn launch_camera(request: LaunchRequest) -> Result<(LaunchedCamera, Running), St
                     move |previous: Option<&fujimod_emulator_boot::Camera>| -> Result<fujimod_emulator_boot::Camera, String> {
                         let mut req = boot_request.clone();
                         if let Some(prev) = previous {
-                            if resolved.reference.soc.id == "xp4" {
+                            if prev.xp4_inputs().is_some() {
                                 match prev.xp4_nor_medium() {
                                     Ok(nor) => req.nor = Some(nor),
                                     Err(err) => log_session(format!("power_cycle: nor_medium failed: {err}")),
@@ -543,7 +534,13 @@ fn open_from_setup(path: &Path) -> Result<(LaunchedCamera, Running), String> {
     if description.execution_policy.is_none() {
         let planned = camera::plan(&library, &request.camera).map_err(|error| error.to_string())?;
         if planned.resolved.configuration.cpu_backend() != RunCpuBackend::Dynarmic
-            || planned.resolved.reference.soc.id == "xp4"
+            || planned
+                .resolved
+                .processor_emulation()
+                .ok()
+                .and_then(|e| e.gui_execution_policy)
+                .as_deref()
+                == Some("interactive")
         {
             request.camera.policy = ExecutionPolicy::Interactive;
         }

@@ -23,8 +23,10 @@ pub struct Nodes<'a> {
     adc_samples: Vec<u64>,
     /// Every device node, for interfaces outside the switch panel.
     pub all: Vec<&'a Value>,
-    pub xp4_touch: bool,
-    pub xp4_dials: Vec<String>,
+    /// Declared byte-I2C touch panels `(node, width, height)`.
+    pub touch_panels: Vec<(String, u16, u16)>,
+    /// Declared rotary dial nodes keyed by control id.
+    pub rotary_nodes: std::collections::BTreeMap<String, String>,
     mappings: Vec<Mapping>,
     ram: Vec<(u64, u64)>,
 }
@@ -139,15 +141,29 @@ impl<'a> Nodes<'a> {
         } else {
             return Err("session definition has no device nodes".into());
         };
-        let xp4_touch = definition["devices"]["byte_i2c"]
-            .as_array()
-            .is_some_and(|buses| buses.iter().any(|bus| bus["peer"].get("Touch").is_some()));
-        let xp4_dials: Vec<String> = definition["devices"]["countdown_dials"]
+        let touch_panels: Vec<(String, u16, u16)> = definition["devices"]["byte_i2c"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|dial| dial["name"].as_str().map(str::to_owned))
+            .filter_map(|bus| {
+                let touch = bus["peer"].get("Touch")?;
+                let node = bus["node"].as_str()?;
+                let width = u16::try_from(touch["width"].as_u64()?).ok()?;
+                let height = u16::try_from(touch["height"].as_u64()?).ok()?;
+                Some((node.to_owned(), width, height))
+            })
             .collect();
+        let rotary_nodes: std::collections::BTreeMap<String, String> =
+            definition["devices"]["countdown_dials"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|dial| {
+                    let name = dial["name"].as_str()?;
+                    let node = dial["node"].as_str()?;
+                    Some((name.to_owned(), node.to_owned()))
+                })
+                .collect();
         let execution = &definition["execution"];
         Ok(Self {
             gpio,
@@ -178,8 +194,8 @@ impl<'a> Nodes<'a> {
                 })
                 .collect(),
             all,
-            xp4_touch,
-            xp4_dials,
+            touch_panels,
+            rotary_nodes,
         })
     }
 

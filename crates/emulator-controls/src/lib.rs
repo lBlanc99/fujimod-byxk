@@ -796,10 +796,7 @@ mod tests {
             mechanical: false,
             unavailable: None,
             keys: vec!["ON".into(), "OFF".into()],
-            input: BTreeMap::from([
-                ("ON".into(), vec![wire(1)]),
-                ("OFF".into(), vec![wire(0)]),
-            ]),
+            input: BTreeMap::from([("ON".into(), vec![wire(1)]), ("OFF".into(), vec![wire(0)])]),
             actions: Vec::new(),
             positions: vec![
                 LocatedPosition {

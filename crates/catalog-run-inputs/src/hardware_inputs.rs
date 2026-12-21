@@ -438,6 +438,12 @@ pub struct TouchChipInput {
     pub input_ready_irq: u32,
     /// Host virtual ticks per second; a positive multiple of 100.
     pub ticks_per_second: u64,
+    /// Touch panel coordinate width, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+    /// Touch panel coordinate height, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u16>,
     /// Declared basis.
     pub basis: String,
 }
@@ -948,6 +954,27 @@ pub struct PowerRegisters {
     pub rtc_basis: String,
     /// Declared rtc ticks per second.
     pub rtc_ticks_per_second: u64,
+    /// Declared external power-switch word, when the controller carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_switch: Option<PowerSwitch>,
+}
+
+/// A power-controller input word bit pattern moved by the external power switch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "ResetPowerSwitch"))]
+pub struct PowerSwitch {
+    /// Declared basis.
+    pub basis: String,
+    /// Word the switch moves.
+    pub register: u64,
+    /// Bits the switch drives.
+    pub mask: u64,
+    /// Masked bits that select power on.
+    pub on: u64,
+    /// Masked bits that select power off.
+    pub off: u64,
 }
 
 /// Declared disable writes facts.

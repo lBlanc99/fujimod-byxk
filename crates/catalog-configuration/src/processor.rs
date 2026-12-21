@@ -47,6 +47,18 @@ pub struct ProcessorEmulation {
     /// PMU counter cycles per board tick, when declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pmu_cycles_per_tick: Option<u64>,
+    /// Board ticks in each fixed interactive execution window, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_windows: Option<u64>,
+    /// Default GUI execution policy (`"exact"` or `"interactive"`), when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gui_execution_policy: Option<String>,
+    /// Default camera settings applied when opening this processor in the GUI.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub gui_camera_settings: std::collections::BTreeMap<String, String>,
+    /// Controller and pad states under which mapped NOR reads return array data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mapped_read: Option<StorageMappedRead>,
     /// Board ticks per second, when the processor declares its own time base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_ticks_per_second: Option<u64>,
@@ -68,6 +80,38 @@ pub struct ProcessorEmulation {
     /// Functional completion latencies the emulator gives blocks; none is measured.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub completion_latencies: Vec<BlockLatency>,
+}
+
+/// One controller state under which mapped NOR reads return array data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct StorageMappedReadState {
+    /// Expected controller words.
+    pub control: [u32; 2],
+    /// Expected clock word.
+    pub clock: u32,
+    /// Expected mode word.
+    pub mode: u32,
+    /// Valid sample-point values.
+    pub samples: Vec<u32>,
+    /// Whether the declared pad word must match.
+    pub pad: bool,
+}
+
+/// Controller and pad states under which mapped NOR reads return array data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct StorageMappedRead {
+    /// Accepted controller states.
+    pub states: Vec<StorageMappedReadState>,
+    /// Byte returned when a mapped read misses.
+    pub miss_byte: u8,
+    /// Pad register address, mask, and expected value.
+    pub pad: (u64, u32, u32),
 }
 
 /// A functional completion latency for one block.
@@ -140,6 +184,16 @@ impl ProcessorEmulation {
         }
         if self.pmu_cycles_per_tick == Some(0) {
             return Err("processor emulation PMU cycles per tick must be positive".into());
+        }
+        if self.parallel_windows == Some(0) {
+            return Err("processor emulation parallel window width must be positive".into());
+        }
+        if let Some(policy) = self.gui_execution_policy.as_deref()
+            && !matches!(policy, "exact" | "interactive")
+        {
+            return Err(format!(
+                "processor emulation gui_execution_policy must be exact or interactive, got {policy}"
+            ));
         }
         if self.board_ticks_per_second == Some(0) {
             return Err("processor emulation board tick rate must be positive".into());
