@@ -558,6 +558,9 @@ impl Catalog {
                         power["rtc_ticks_per_second"]
                     ]),
                 );
+                if let Some(power_switch) = power.get("power_switch") {
+                    out.insert("power_switch".into(), power_switch.clone());
+                }
             } else if let Some(power) = pin.get("power_checksum_registers") {
                 let cs = &power["chip_select"];
                 let writes: Vec<Value> = power["disable_writes"]
@@ -795,7 +798,9 @@ impl Catalog {
             out.insert("mali_v61".into(), unit);
         }
         if let Some(dials) = board["countdown_dials"]["dials"].as_array() {
-            out.insert("countdown_dials".into(), json!(dials.iter().map(|d| json!({"name": d["control"],
+            out.insert("countdown_dials".into(), json!(dials.iter().map(|d| json!({
+                "name": d["control"],
+                "node": format!("countdown-dial-{}", d["control"].as_str().unwrap_or_default()),
                 "channel": d["channel"], "phase_ticks": d["phase_ticks"], "rest_phase": d["rest_phase"],
                 "increase_counts_down": d["increase_counts_down"].as_bool().unwrap_or(false)}))
                 .collect::<Vec<_>>()));

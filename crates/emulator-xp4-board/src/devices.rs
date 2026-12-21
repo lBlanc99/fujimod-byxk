@@ -430,6 +430,8 @@ pub struct Devices {
     windows: Vec<(u64, u64, usize)>,
     pins: Option<fujimod_emulator_ip::socionext::gpio::SharedPins>,
     dials: BTreeMap<String, fujimod_emulator_devices::parts::encoder_input::EncoderInput>,
+    dial_nodes: BTreeMap<String, String>,
+    declared_names: Vec<(String, usize)>,
     adc: Option<(usize, Arc<Mutex<Adc>>)>,
     xpp_adc: Option<Arc<Mutex<fujimod_emulator_xpp::adc::Converter>>>,
     usb: Option<Arc<Mutex<Dwc3>>>,
@@ -514,6 +516,9 @@ impl Devices {
             return Err("Overlapping byte I2C window".into());
         }
         let id = self.models.len();
+        if let Some(node) = input.node {
+            self.declared_names.push((node, id));
+        }
         self.windows
             .extend(ranges.into_iter().map(|(a, b)| (a, b, id)));
         self.models.push(Some(Box::new(model)));
@@ -1053,6 +1058,9 @@ impl Devices {
                     .dial_input(d.channel)
                     .ok_or("Unwired XP4 countdown dial")?,
             );
+            if let Some(node) = &d.node {
+                self.dial_nodes.insert(d.name.clone(), node.clone());
+            }
         }
         let windows = model.windows();
         if windows
@@ -1739,9 +1747,6 @@ impl Devices {
                 *n += 1;
                 format!("{kind}#{}", *n - 1)
             };
-            if model.touch_panel().is_some() {
-                names.insert("xp4-touch".into(), index);
-            }
             names.insert(name, index);
             let mut mappings = Vec::new();
             for &(lo, hi, owner) in &self.windows {
@@ -1777,6 +1782,9 @@ impl Devices {
             } else {
                 graph.register_windows(mappings, model)?;
             }
+        }
+        for (node, index) in self.declared_names {
+            names.insert(node, index);
         }
         for (dial_name, input) in self.dials {
             struct CountdownDialDevice {
@@ -1829,7 +1837,8 @@ impl Devices {
                 }
             }
             let id = graph.attach(Box::new(CountdownDialDevice { input }));
-            names.insert(format!("xp4-dial-{dial_name}"), id);
+            let node = self.dial_nodes.remove(&dial_name).unwrap_or(dial_name);
+            names.insert(node, id);
         }
         // XP4 models share state through ports they do not declare (the
         // serial-flash controller and its DMA, the imaging chain), and this
@@ -1874,6 +1883,8 @@ impl Devices {
             windows: vec![],
             pins: None,
             dials: BTreeMap::new(),
+            dial_nodes: BTreeMap::new(),
+            declared_names: Vec::new(),
             adc: None,
             xpp_adc: None,
             usb: None,
@@ -2142,6 +2153,8 @@ impl Devices {
             models: vec![Some(Box::new(Connected(controller))), Some(Box::new(dma))],
             pins: None,
             dials: BTreeMap::new(),
+            dial_nodes: BTreeMap::new(),
+            declared_names: Vec::new(),
             adc: None,
             xpp_adc: None,
             usb: None,

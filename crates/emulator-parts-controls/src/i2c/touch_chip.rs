@@ -45,6 +45,12 @@ pub struct Profile {
     pub input_ready_irq: u32,
     /// Host virtual ticks per second; a positive multiple of 100.
     pub ticks_per_second: u64,
+    /// Touch panel coordinate width, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+    /// Touch panel coordinate height, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

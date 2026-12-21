@@ -267,10 +267,10 @@ pub fn encoder(
     nodes: &Nodes,
     calibration: Option<&dyn Calibration>,
 ) -> Result<Option<contact_driver::Interface>, String> {
-    if nodes.xp4_dials.iter().any(|name| name == &row.id) {
+    if let Some(node) = nodes.rotary_nodes.get(&row.id) {
         return Ok(Some(contact_driver::Interface::Rotary {
             id: row.id.clone(),
-            node: format!("xp4-dial-{}", row.id),
+            node: node.clone(),
             edges_per_step: 1,
         }));
     }
@@ -500,12 +500,14 @@ pub fn touch(
         ..
     }) = &row.interface
     else {
-        if nodes.xp4_touch && row.id == "touchscreen" {
+        if row.id == "touchscreen"
+            && let [(node, width, height)] = nodes.touch_panels.as_slice()
+        {
             return Ok(Some(contact_driver::Interface::Touch {
                 id: row.id.clone(),
-                node: "xp4-touch".into(),
-                width: 720,
-                height: 480,
+                node: node.clone(),
+                width: *width,
+                height: *height,
                 offsets: [0, 0],
             }));
         }
