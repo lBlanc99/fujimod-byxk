@@ -420,6 +420,12 @@ fn open_with_builder(request: OpenCameraRequest) -> Result<(LaunchedCamera, Runn
     let resolved = camera::plan(&library, &camera_request)
         .map_err(|error| error.to_string())?
         .resolved;
+    if camera_request.settings.is_empty()
+        && let Ok(emulation) = resolved.processor_emulation()
+        && !emulation.gui_camera_settings.is_empty()
+    {
+        camera_request.settings = emulation.gui_camera_settings.clone();
+    }
     let preset = match request.boot {
         LauncherBoot::Stock => camera::Preset::Stock,
         LauncherBoot::SdCard => camera::Preset::SdCard,

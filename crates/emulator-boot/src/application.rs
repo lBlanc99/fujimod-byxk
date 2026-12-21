@@ -935,7 +935,26 @@ pub fn open(resolved: &ResolvedConfiguration, startup: Startup) -> Result<Starte
     }
     let mut card_profile_header: Option<Vec<u8>> = startup.profile_header.map(|h| h.to_vec());
     let camera_settings = if preserved_nor {
-        if let Some(header) = &card_profile_header {
+        let handoff_header = if resolved
+            .reference
+            .settings
+            .as_ref()
+            .and_then(|layout| layout.profile.as_ref())
+            .and_then(|profile| profile.power_register)
+            .is_some()
+        {
+            card_profile_header.clone()
+        } else if let (Some(layout), Some(nor)) =
+            (resolved.reference.settings.as_ref(), flash.as_deref())
+        {
+            fujimod_settings::build(layout, nor, &BTreeMap::new(), None)
+                .ok()
+                .and_then(|built| built.profile)
+                .map(|profile| profile.header)
+        } else {
+            None
+        };
+        if let Some(header) = &handoff_header {
             profile_registers =
                 install_profile_header(resolved, &mut document.board, &mut images, header)?;
         }
