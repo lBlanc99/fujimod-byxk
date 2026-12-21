@@ -274,8 +274,11 @@ public:
     }
 
     static void ExecuteMsrCpsrC(std::uint64_t ctx, std::uint64_t rm_val, std::uint64_t);
+    static void ExecuteCpsie(std::uint64_t ctx, std::uint64_t flags, std::uint64_t);
     static void ExecuteDcacheMva(std::uint64_t ctx, std::uint64_t word, std::uint64_t mva);
     static void ExecuteSev(std::uint64_t ctx, std::uint64_t, std::uint64_t);
+    static void ExecuteWfe(std::uint64_t ctx, std::uint64_t, std::uint64_t);
+    static void ExecuteFpexc(std::uint64_t ctx, std::uint64_t word, std::uint64_t val);
 
     bool PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) override;
 
@@ -579,6 +582,19 @@ void UserCallbacksImpl::ExecuteMsrCpsrC(std::uint64_t ctx, std::uint64_t rm_val,
     }
 }
 
+void UserCallbacksImpl::ExecuteCpsie(std::uint64_t ctx, std::uint64_t flags, std::uint64_t) {
+    const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
+    const uint32_t cpsr = self->instance->jit->Cpsr();
+    const uint32_t next_cpsr = cpsr & ~static_cast<uint32_t>(flags);
+    if (next_cpsr != cpsr) {
+        self->instance->jit->SetCpsr(next_cpsr);
+    }
+    if ((next_cpsr & 0x80u) == 0 && self->instance->irq_pending) {
+        self->instance->exit_reason = DYNARMIC_EXIT_REASON_INTERRUPT_RECHECK;
+        self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+    }
+}
+
 void UserCallbacksImpl::ExecuteDcacheMva(std::uint64_t ctx, std::uint64_t word, std::uint64_t mva) {
     const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
     const uint32_t crm = static_cast<uint32_t>(word) & 15u;
@@ -602,6 +618,30 @@ void UserCallbacksImpl::ExecuteSev(std::uint64_t ctx, std::uint64_t, std::uint64
         self->instance->exit_reason = DYNARMIC_EXIT_REASON_REPLAY;
         self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
     }
+}
+
+void UserCallbacksImpl::ExecuteWfe(std::uint64_t ctx, std::uint64_t, std::uint64_t) {
+    const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
+    if (!self->callbacks.wfe_fast(self->callbacks.user_data)) {
+        self->instance->exit_reason = DYNARMIC_EXIT_REASON_WFE;
+        self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+    }
+}
+
+void UserCallbacksImpl::ExecuteFpexc(std::uint64_t ctx, std::uint64_t word, std::uint64_t val) {
+    const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
+    uint32_t out = 0;
+    if (!self->callbacks.fpexc_fast(
+            self->callbacks.user_data,
+            static_cast<uint32_t>(word),
+            static_cast<uint32_t>(val),
+            &out)) {
+        self->instance->exclusive_replay = true;
+        self->instance->exit_reason = DYNARMIC_EXIT_REASON_REPLAY;
+        self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+        return;
+    }
+    self->instance->exclusive_result = out;
 }
 
 void UserCallbacksImpl::ExecuteExclusive(std::uint64_t ctx, std::uint64_t word_and_orig_rd, std::uint64_t rt_and_addr) {
@@ -850,7 +890,7 @@ bool UserCallbacksImpl::PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) {
         return true;
     };
     uint32_t kind = word ? callbacks.batch_instruction(*word) : 0;
-    if (((kind >= 4 && kind <= 6) || kind == 13 || kind == 14) && (instance->jit->Cpsr() & 31) == 0x10) kind = 0;
+    if (((kind >= 4 && kind <= 6) || kind == 13 || kind == 14 || kind == 17) && (instance->jit->Cpsr() & 31) == 0x10) kind = 0;
     if (!instance->watched_pcs.empty()
         && std::binary_search(instance->watched_pcs.begin(), instance->watched_pcs.end(),
             static_cast<std::uint32_t>(pc))) {
@@ -929,7 +969,7 @@ bool UserCallbacksImpl::PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) {
         ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::LinkBlock{next}});
         return false;
     }
-    if (kind == 13 || kind == 14 || kind == 15) {
+    if (kind == 13 || kind == 14 || kind == 15 || kind == 16 || kind == 17) {
         const auto next = ir.current_location.AdvancePC(4);
         const auto cond = static_cast<Dynarmic::IR::Cond>(*word >> 28);
         if (cond != Dynarmic::IR::Cond::AL) {
@@ -950,11 +990,26 @@ bool UserCallbacksImpl::PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) {
                 ir.Imm64(reinterpret_cast<uintptr_t>(this)),
                 ir.Imm64(*word),
                 ir.ZeroExtendWordToLong(ir.GetRegister(rt)));
-        } else {
+        } else if (kind == 15) {
             ir.CallHostFunction(&UserCallbacksImpl::ExecuteSev,
                 ir.Imm64(reinterpret_cast<uintptr_t>(this)),
                 ir.Imm64(0),
                 ir.Imm64(0));
+        } else if (kind == 16) {
+            ir.CallHostFunction(&UserCallbacksImpl::ExecuteWfe,
+                ir.Imm64(reinterpret_cast<uintptr_t>(this)),
+                ir.Imm64(0),
+                ir.Imm64(0));
+        } else {
+            const auto rd = static_cast<Reg>((*word >> 12) & 15);
+            const bool is_read = (*word & 0x00100000u) != 0;
+            ir.CallHostFunction(&UserCallbacksImpl::ExecuteFpexc,
+                ir.Imm64(reinterpret_cast<uintptr_t>(this)),
+                ir.Imm64(*word),
+                is_read ? ir.Imm64(0) : ir.ZeroExtendWordToLong(ir.GetRegister(rd)));
+            if (is_read) {
+                ir.SetRegister(rd, ir.LoadHostU32(&instance->exclusive_result));
+            }
         }
         ir.current_location = next;
         ir.block.CycleCount()++;
@@ -963,6 +1018,18 @@ bool UserCallbacksImpl::PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) {
     }
     if (kind == 4 || kind == 5) {
         const bool enable = kind == 5 && (*word & (1u << 18)) == 0;
+        if (enable && (*word & 0x80)) {
+            const auto next = ir.current_location.AdvancePC(4);
+            ir.BranchWritePC(ir.Imm32(next.PC()));
+            ir.CallHostFunction(&UserCallbacksImpl::ExecuteCpsie,
+                ir.Imm64(reinterpret_cast<uintptr_t>(this)),
+                ir.Imm64(*word & 0x1c0u),
+                ir.Imm64(0));
+            ir.current_location = next;
+            ir.block.CycleCount()++;
+            ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::LinkBlock{next}});
+            return false;
+        }
         if (kind == 5) {
             const auto flags = *word & 0x1c0u;
             const auto status = ir.GetCpsr();
@@ -970,20 +1037,26 @@ bool UserCallbacksImpl::PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) {
         }
         ir.current_location = ir.current_location.AdvancePC(4);
         ir.block.CycleCount()++;
-        if (enable && (*word & 0x80)) {
-            ir.BranchWritePC(ir.Imm32(ir.current_location.PC()));
-            ir.CallSupervisor(ir.Imm32(exit_recheck_irq));
-            ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::ReturnToDispatch{}});
-            return false;
-        }
         ir.SetTerm(Dynarmic::IR::Term::LinkBlock{ir.current_location});
         return false;
     }
     if (kind == 3) {
+        const auto cond = static_cast<Dynarmic::IR::Cond>(*word >> 28);
+        if (cond != Dynarmic::IR::Cond::AL) {
+            ir.block.SetCondition(cond);
+            ir.block.SetConditionFailedLocation(ir.current_location.AdvancePC(4));
+            ir.block.ConditionFailedCycleCount() = 1;
+        }
         const auto reg = static_cast<Reg>((*word >> 16) & 15);
         ir.CallHostFunction(&UserCallbacksImpl::GuardTransfer,
             ir.Imm64(reinterpret_cast<uintptr_t>(this)), ir.Imm64(*word),
             ir.ZeroExtendWordToLong(ir.GetRegister(reg)));
+        compiled_multiple_transfer = true;
+        const uint32_t translated = cond != Dynarmic::IR::Cond::AL
+            ? ((*word & 0x0fffffffu) | 0xe0000000u)
+            : *word;
+        prefetched_code = PrefetchedCode{pc, translated, std::nullopt};
+        return true;
     }
     if (kind == 7) {
         // Fall-through retires the branch in the JIT. A taken back edge

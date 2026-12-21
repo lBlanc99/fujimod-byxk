@@ -194,13 +194,23 @@ extern "C" fn batch_instruction(word: u32) -> u32 {
     if word >> 28 != 15 && body == 0x0320_f004 {
         return 15;
     }
+    if word >> 28 != 15 && body == 0x0320_f002 {
+        return 16;
+    }
     if word >> 28 == 15 || armv7a::framework_instruction(word) || loops::is_self_branch(word) {
         return 0;
     }
     if body & 0x0fff_fff0 == 0x0121_f000 && body & 15 != 15 {
         return 13;
     }
-    if body & 0x0f00_0e10 == 0x0e00_0a00 {
+    if body & 0x0f00_0e00 == 0x0e00_0a00 {
+        if body & 0x0fe0_0f10 == 0x0ee0_0a10
+            && (body >> 16) & 15 == 8
+            && (word >> 12) & 15 != 15
+            && body & 0x00ef_0fff == 0x00e8_0a10
+        {
+            return 17;
+        }
         // VFP data processing. The host step checks FPEXC and the CPACR
         // privilege, so a translation never depends on whether VFP is on.
         return 0;
@@ -252,8 +262,7 @@ extern "C" fn batch_instruction(word: u32) -> u32 {
             let register_shift = body & (1 << 25) != 0 && body & 16 != 0;
             if !writeback && !register_shift && (pre || (rn != 15 && rd != 15 && rn != rd)) {
                 2
-            } else if unconditional
-                && pre
+            } else if pre
                 && writeback
                 && !register_shift
                 && rn != 15
@@ -268,8 +277,7 @@ extern "C" fn batch_instruction(word: u32) -> u32 {
         4 => {
             let registers = body & 0xffff;
             let is_load = body & (1 << 20) != 0;
-            if unconditional
-                && body & (1 << 22) == 0
+            if body & (1 << 22) == 0
                 && rn != 15
                 && registers != 0
                 && (!writeback
@@ -293,10 +301,8 @@ extern "C" fn batch_instruction(word: u32) -> u32 {
                     // For post-indexing, the transfer address is the old base.
                     // A fault can recover it without a preflight callback.
                     2
-                } else if unconditional {
-                    3
                 } else {
-                    0
+                    3
                 }
             } else if body & 0x0fbf_0fff == 0x010f_0000
                 || body & 0x0fb0_fff0 == 0x0120_f000
@@ -590,7 +596,7 @@ struct CoreShared {
     exclusive: RefCell<Option<BoardExclusive>>,
     /// SEVs the board lets this engine complete (`armv7a::SendEvents`).
     send_events: RefCell<Option<Arc<armv7a::SendEvents>>>,
-    window_events: RefCell<Option<Arc<events::WindowEvents>>>,
+    window_events: RefCell<Option<(Arc<events::WindowEvents>, usize)>>,
     shared_mmio: RefCell<Vec<Arc<dyn SharedMmio>>>,
     observe_exclusive_stores: Cell<bool>,
     #[cfg(test)]
@@ -613,6 +619,7 @@ struct CoreShared {
     thumb_code: RefCell<HashMap<u32, mprofile::CodePage>>,
     control_flushes: Cell<u64>,
     mmu_context: Cell<Option<TranslationContext>>,
+    fpexc: Cell<u32>,
     batch_memory_control: Cell<Option<ffi::DynarmicMemoryControl>>,
     contexts: RefCell<Vec<TranslationContext>>,
     fault_hooks: RefCell<Vec<FaultHook>>,
@@ -1687,6 +1694,17 @@ impl CoreShared {
         }
         self.fastmem_ro_pages.borrow_mut().clear();
         self.fastmem_populated.set(false);
+    }
+
+    fn vfp_permitted_shared(&self) -> bool {
+        let inst = self.inst.get();
+        let cpacr = if self.rprofile.is_none() && !self.thumb_only {
+            unsafe { ffi::dynarmic_get_cpacr_guest_view(inst) }
+        } else {
+            unsafe { ffi::dynarmic_get_cp15(inst, 0, 1, 0, 2) }
+        };
+        let cpsr = unsafe { ffi::dynarmic_get_cpsr(inst) };
+        status::vfp_permitted(cpacr, cpsr)
     }
 
     fn clear_inline_pages(&self) {
@@ -2769,15 +2787,16 @@ impl CoreShared {
                         Some((pointer, canonical, len))
                     }
                     Some((page, NativeAccess::Mmio(prepared))) if len == size => {
+                        let single_access = !matches!(transfer, Some(GuardedTransfer::Span { .. }));
                         if output.is_none()
                             && size == 4
-                            && transfer.is_none()
+                            && single_access
                             && let Some(value) = self.project_read(address, page, prepared, elapsed)
                         {
                             self.projected_reads.set(self.projected_reads.get() + 1);
                             return value;
                         }
-                        if transfer.is_none()
+                        if single_access
                             && let Some(shared_id) = prepared.shared_id
                             && let Some(clock) = self.guest_clock.get()
                         {
@@ -3015,7 +3034,6 @@ pub struct Core {
     loops: loops::Loops,
     owned: RefCell<BTreeMap<u64, Backing>>,
     banks: RefCell<status::Banks>,
-    fpexc: Cell<u32>,
     mprofile: Box<Cell<mprofile::Registers>>,
     window_pins: RefCell<Option<Arc<InterruptPins>>>,
     window_pause: RefCell<Option<Arc<std::sync::atomic::AtomicU32>>>,
@@ -3174,6 +3192,7 @@ impl Core {
             thumb_code: RefCell::new(HashMap::new()),
             control_flushes: Cell::new(0),
             mmu_context: Default::default(),
+            fpexc: Cell::new(0),
             batch_memory_control: Cell::new(None),
             contexts: Default::default(),
             fault_hooks: RefCell::new(Vec::new()),
@@ -3242,6 +3261,8 @@ impl Core {
             guard_thumb_transfer: Self::guard_thumb_transfer,
             exclusive_fast: Self::exclusive_fast,
             sev_fast: Self::sev_fast,
+            wfe_fast: Self::wfe_fast,
+            fpexc_fast: Self::fpexc_fast,
             dcache_mva_fast: Self::dcache_mva_fast,
             mprofile_registers: mprofile::Registers::native_fields(&mprofile),
             read_code: Self::read_code,
@@ -3306,7 +3327,6 @@ impl Core {
             loops: loops::Loops::default(),
             owned: RefCell::new(BTreeMap::new()),
             banks: RefCell::new(status::Banks::default()),
-            fpexc: Cell::new(0),
             mprofile,
             window_pins: RefCell::new(None),
             window_pause: RefCell::new(None),
@@ -3702,7 +3722,7 @@ impl Core {
             .window_events
             .borrow()
             .as_ref()
-            .is_some_and(|events| events.active() && events.try_send(None))
+            .is_some_and(|(events, _)| events.active() && events.try_send(None))
         {
             return true;
         }
@@ -3711,6 +3731,39 @@ impl Core {
             .borrow()
             .as_ref()
             .is_some_and(|events| events.complete())
+    }
+
+    unsafe extern "C" fn wfe_fast(user_data: *mut c_void) -> bool {
+        let shared = unsafe { &*user_data.cast::<CoreShared>() };
+        shared
+            .window_events
+            .borrow()
+            .as_ref()
+            .is_some_and(|(events, core)| events.active() && wfe_consume(events, *core))
+    }
+
+    unsafe extern "C" fn fpexc_fast(
+        user_data: *mut c_void,
+        word: u32,
+        val: u32,
+        out: *mut u32,
+    ) -> bool {
+        let shared = unsafe { &*user_data.cast::<CoreShared>() };
+        let cpsr = unsafe { ffi::dynarmic_get_cpsr(shared.inst.get()) };
+        if cpsr & 0x1f == 0x10 || !shared.vfp_permitted_shared() {
+            return false;
+        }
+        let is_read = word & 0x0010_0000 != 0;
+        if is_read {
+            unsafe { *out = shared.fpexc.get() };
+            true
+        } else {
+            if val & !0x4000_0000 != 0 {
+                return false;
+            }
+            shared.fpexc.set(val);
+            true
+        }
     }
 
     unsafe extern "C" fn dcache_mva_fast(user_data: *mut c_void, word: u32, mva: u32) -> bool {
@@ -4349,7 +4402,7 @@ impl Cpu for Core {
         events: Arc<events::WindowEvents>,
         core: usize,
     ) -> Result<(), String> {
-        self.shared.window_events.replace(Some(events.clone()));
+        self.shared.window_events.replace(Some((events.clone(), core)));
         self.window_events.replace(Some((events, core)));
         Ok(())
     }
@@ -4392,7 +4445,7 @@ impl Cpu for Core {
                 Register::Arm32(arm::Register::Cpacr) => unsafe {
                     ffi::dynarmic_get_cp15(self.inst, 0, 1, 0, 2)
                 },
-                Register::Arm32(arm::Register::Fpexc) => self.fpexc.get(),
+                Register::Arm32(arm::Register::Fpexc) => self.shared.fpexc.get(),
                 _ => return Err(format!("unsupported register {register:?}")),
             }
         };
@@ -5567,7 +5620,7 @@ impl Cpu for Core {
                 cpsr,
                 fpscr,
                 banks: self.banks.borrow().clone(),
-                fpexc: self.fpexc.get(),
+                fpexc: self.shared.fpexc.get(),
                 mprofile: self.snapshot_mprofile(),
             },
         }))
@@ -5586,7 +5639,7 @@ impl Cpu for Core {
             .ok_or("invalid snapshot type")?
             .state;
         *self.banks.borrow_mut() = state.banks.clone();
-        self.fpexc.set(state.fpexc);
+        self.shared.fpexc.set(state.fpexc);
         for (i, &val) in state.regs.iter().enumerate() {
             self.set_reg(i as u32, val);
         }

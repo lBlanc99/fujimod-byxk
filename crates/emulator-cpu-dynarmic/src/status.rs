@@ -81,7 +81,7 @@ impl Core {
         if value & !0x4000_0000 != 0 {
             return Err("Dynarmic only supports the FPEXC enable bit".into());
         }
-        self.fpexc.set(value);
+        self.shared.fpexc.set(value);
         Ok(())
     }
 
@@ -95,7 +95,7 @@ impl Core {
     }
 
     pub(super) fn vfp_accessible(&self) -> bool {
-        self.fpexc.get() != 0 && self.vfp_permitted()
+        self.shared.fpexc.get() != 0 && self.vfp_permitted()
     }
 
     fn spsr_bank(&self) -> Result<usize, String> {
@@ -229,7 +229,7 @@ impl Core {
             if write {
                 self.set_fpexc(self.reg(rd))?;
             } else {
-                self.set_reg(rd, self.fpexc.get());
+                self.set_reg(rd, self.shared.fpexc.get());
             }
             return Ok(Some(StatusOutcome {
                 next,

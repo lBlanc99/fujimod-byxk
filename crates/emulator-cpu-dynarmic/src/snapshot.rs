@@ -52,7 +52,7 @@ impl Saved {
                 cpsr: unsafe { ffi::dynarmic_get_cpsr(core.inst) },
                 fpscr: unsafe { ffi::dynarmic_get_fpscr(core.inst) },
                 banks: core.banks.borrow().clone(),
-                fpexc: core.fpexc.get(),
+                fpexc: core.shared.fpexc.get(),
                 cp15: cp15
                     .iter()
                     .enumerate()
@@ -121,7 +121,7 @@ impl Saved {
             current.restore(saved);
         }
         *core.banks.borrow_mut() = state.banks.clone();
-        core.fpexc.set(state.fpexc);
+        core.shared.fpexc.set(state.fpexc);
         core.irq.set(state.irq);
         let [irq, undefined, data_abort, prefetch_abort] = state.exception_entries;
         core.exception_entries.set(armv7a::Entries {

@@ -76,6 +76,8 @@ pub struct DynarmicCallbacks {
     pub guard_thumb_transfer: unsafe extern "C" fn(*mut c_void, u32, u32),
     pub exclusive_fast: unsafe extern "C" fn(*mut c_void, u32, u32, u32, *mut u32) -> bool,
     pub sev_fast: unsafe extern "C" fn(*mut c_void) -> bool,
+    pub wfe_fast: unsafe extern "C" fn(*mut c_void) -> bool,
+    pub fpexc_fast: unsafe extern "C" fn(*mut c_void, u32, u32, *mut u32) -> bool,
     pub dcache_mva_fast: unsafe extern "C" fn(*mut c_void, u32, u32) -> bool,
     pub mprofile_registers: DynarmicMProfileRegisters,
     pub read_code: unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> bool,
