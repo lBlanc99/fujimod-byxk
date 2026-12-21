@@ -934,7 +934,13 @@ pub fn open(resolved: &ResolvedConfiguration, startup: Startup) -> Result<Starte
         flash = Some(nor);
     }
     let mut card_profile_header: Option<Vec<u8>> = startup.profile_header.map(|h| h.to_vec());
-    let camera_settings = if preserved_nor || startup.camera_settings.is_empty() {
+    let camera_settings = if preserved_nor {
+        if let Some(header) = &card_profile_header {
+            profile_registers =
+                install_profile_header(resolved, &mut document.board, &mut images, header)?;
+        }
+        Value::Null
+    } else if startup.camera_settings.is_empty() {
         Value::Null
     } else {
         let nor = flash
