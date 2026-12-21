@@ -624,12 +624,13 @@ fn serve_on_session_thread(
                 opened.cached
             ));
             let selection = opened.resolved.reference.clone();
-            fujimod_emulator_gui::serve(
-                fujimod_emulator_gui::Live::new(opened.into_camera(), selection),
-                room,
-                &mut || !thread_stop.load(Ordering::Acquire),
-            )
-            .inspect_err(|error| log_session(format!("session: {error}")))
+            let power_cycle = opened.xp4_power_cycle();
+            let mut live = fujimod_emulator_gui::Live::new(opened.into_camera(), selection);
+            if let Some(reopen) = power_cycle {
+                live = live.with_power_cycle(reopen);
+            }
+            fujimod_emulator_gui::serve(live, room, &mut || !thread_stop.load(Ordering::Acquire))
+                .inspect_err(|error| log_session(format!("session: {error}")))
         })
         .map_err(|error| error.to_string())?;
     let running = Running {
