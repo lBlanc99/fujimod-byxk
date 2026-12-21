@@ -95,6 +95,7 @@ fn rows_on(cores: usize, coherent: bool, clean: &[u32]) -> Vec<u32> {
         .flat_map(|_| OLD.to_le_bytes())
         .collect();
     session.write(FRAME as usize, &old).unwrap();
+    session.0.borrow().board.request_scanouts();
     session.run_board(20_000, 64).unwrap();
     assert_eq!(session.failure(), None);
     let frames = session.0.borrow().board.display_frames();

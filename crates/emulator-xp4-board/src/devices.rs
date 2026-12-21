@@ -1835,6 +1835,21 @@ impl Devices {
                 fn next_deadline(&self, _now: u64) -> Option<u64> {
                     None
                 }
+                fn checkpoint(&self) -> Result<Checkpoint, String> {
+                    Checkpoint::encode(self.name(), &())
+                }
+                fn validate_checkpoint(&self, saved: &Checkpoint) -> Result<(), String> {
+                    saved.decode::<()>(self.name())?;
+                    if !saved.children().is_empty() || !saved.blobs().is_empty() {
+                        return Err(
+                            "xp4-countdown-dial checkpoint has unexpected children or blobs".into(),
+                        );
+                    }
+                    Ok(())
+                }
+                fn restore_checkpoint(&mut self, saved: &Checkpoint) -> Result<(), String> {
+                    self.validate_checkpoint(saved)
+                }
             }
             let id = graph.attach(Box::new(CountdownDialDevice { input }));
             let node = self.dial_nodes.remove(&dial_name).unwrap_or(dial_name);
@@ -3435,5 +3450,34 @@ mod graph_tests {
         assert_eq!(graph.at(0xfff1000c).unwrap(), 0);
         assert_eq!(graph.at(0xfff10010).unwrap(), 1);
         assert_eq!(graph.at(0xfff10014).unwrap(), 0);
+    }
+
+    #[test]
+    fn countdown_dial_device_supports_exact_checkpoint() {
+        let mut devices = Devices::empty();
+        devices
+            .countdown_timers(
+                0xfff3c000,
+                &[],
+                &[crate::definition::CountdownDial {
+                    name: "rear_command_dial".into(),
+                    node: None,
+                    channel: 2,
+                    phase_ticks: 54_000,
+                    rest_phase: 0,
+                }],
+            )
+            .unwrap();
+        let (mut graph, names) = devices.into_graph().unwrap();
+        let dial_id = names["rear_command_dial"];
+        let saved = graph.nodes[dial_id].device.checkpoint().unwrap();
+        graph.nodes[dial_id]
+            .device
+            .validate_checkpoint(&saved)
+            .unwrap();
+        graph.nodes[dial_id]
+            .device
+            .restore_checkpoint(&saved)
+            .unwrap();
     }
 }

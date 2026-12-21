@@ -90,6 +90,7 @@ impl Boot for CatalogBoot {
                 camera_settings: inputs.camera_settings,
                 boot_rom: None,
                 execution_policy: Default::default(),
+                ..Default::default()
             };
             let mut camera = boot::open(resolved, boot::StartupInputs::Application(startup))?;
             if let Some(path) = inputs.scene {
