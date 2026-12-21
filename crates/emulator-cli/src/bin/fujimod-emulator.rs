@@ -1700,13 +1700,14 @@ fn run_open(arguments: Arguments) -> Result<Outcome, String> {
     });
     if arguments.gui {
         let selection = opened.resolved.reference.clone();
+        let power_cycle = opened.xp4_power_cycle();
+        let mut live = fujimod_emulator_gui::Live::new(opened.into_camera(), selection);
+        if let Some(reopen) = power_cycle {
+            live = live.with_power_cycle(reopen);
+        }
         let room = fujimod_emulator_gui::Room::loopback()?;
         let mut window = session_window(&room.endpoint().url)?;
-        let served = fujimod_emulator_gui::serve(
-            fujimod_emulator_gui::Live::new(opened.into_camera(), selection),
-            room,
-            &mut || window.open(),
-        )?;
+        let served = fujimod_emulator_gui::serve(live, room, &mut || window.open())?;
         window.wait()?;
         report["window"] = served;
     }

@@ -468,9 +468,48 @@ pub struct Opened {
     holds_applied: bool,
     /// The request that opened the camera, for a later power-on.
     request: Request,
+    /// Saved XP4 boot request for cold power-cycling in the desktop GUI.
+    xp4_boot_request: Option<boot::Request>,
 }
 
 impl Opened {
+    /// Return a cold-restart factory for XP4 cameras that preserves NOR flash,
+    /// the retained profile header, slot-1 SD card media, and host scene state.
+    pub fn xp4_power_cycle(
+        &self,
+    ) -> Option<impl FnMut(&Camera) -> Result<Camera, String> + 'static> {
+        let boot_request = self.xp4_boot_request.clone()?;
+        let resolved = (*self.resolved).clone();
+        let policy = self.policy;
+        let picture = self.request.picture.clone();
+        let picture_ev = self.request.picture_ev;
+        let picture_focus = self.request.picture_focus;
+        Some(move |prev: &Camera| {
+            let mut req = boot_request.clone();
+            if prev.xp4_inputs().is_some() {
+                if let Ok(nor) = prev.xp4_nor_medium() {
+                    req.nor = Some(nor);
+                }
+                if let Ok(header) = prev.xp4_profile_header() {
+                    req.profile_header = header;
+                }
+                if let Ok(card) = prev.xp4_card_medium() {
+                    req.card_medium = Some(card);
+                }
+            }
+            let mut camera = boot::open_request(resolved.clone(), req)?;
+            camera.session.board.set_execution_policy(policy)?;
+            let host_scene = camera.session.host_scene();
+            if let Some(picture) = &picture {
+                host_scene.set(picture.scene("picture").map_err(|e| e.to_string())?);
+            }
+            if let Some(stops) = picture_ev {
+                host_scene.set_stops(stops)?;
+            }
+            host_scene.set_focus(picture_focus);
+            Ok(camera)
+        })
+    }
     pub fn session(&self) -> &Session {
         &self.camera.session
     }
@@ -1162,48 +1201,46 @@ pub(crate) fn construct(
             cards.insert(number, card_insert(&card));
         }
     }
-    let mut camera = boot::open_request(
-        resolved.clone(),
-        boot::Request {
-            update: boot::FirmwareFile::Measured(files.update),
-            boot_rom: files.boot_rom.map(boot::FirmwareFile::Bytes),
-            nand: None,
-            nor: None,
-            profile_header: None,
-            card_medium: None,
-            settings: None,
-            camera: camera_sections,
-            application_plan: request.application_plan.clone(),
-            cards,
-            discovery: false,
-            execution_policy: request.policy,
-            sd_card_transfer_ticks: first.transfer_ticks,
-            card_layout: first.layout.clone(),
-            card_initialization_fault: first.initialization_fault.clone(),
-            data_cache_checked: request.data_cache_checked.clone(),
-            data_cache_timing: request.data_cache_timing,
-            camera_settings: if path == StartupPath::Exr2 {
-                BTreeMap::new()
-            } else if request.settings.is_empty() {
-                // The run's power-on settings are the session default.
-                resolved
-                    .configuration
-                    .preset
-                    .as_ref()
-                    .and_then(|preset| preset.settings.as_ref())
-                    .map(|settings| settings.requested.clone())
-                    .unwrap_or_default()
-            } else {
-                request.settings.clone()
-            },
-            clock_seconds_2000: request.clock_seconds_2000,
-            scene: request.scene.clone(),
-            access_point: request.access_point.clone().map(serde_json::Value::Object),
-            phone: request.phone.clone().map(serde_json::Value::Object),
-            lens: request.lens.clone(),
+    let boot_request = boot::Request {
+        update: boot::FirmwareFile::Measured(files.update),
+        boot_rom: files.boot_rom.map(boot::FirmwareFile::Bytes),
+        nand: None,
+        nor: None,
+        profile_header: None,
+        card_medium: None,
+        settings: None,
+        camera: camera_sections,
+        application_plan: request.application_plan.clone(),
+        cards,
+        discovery: false,
+        execution_policy: request.policy,
+        sd_card_transfer_ticks: first.transfer_ticks,
+        card_layout: first.layout.clone(),
+        card_initialization_fault: first.initialization_fault.clone(),
+        data_cache_checked: request.data_cache_checked.clone(),
+        data_cache_timing: request.data_cache_timing,
+        camera_settings: if path == StartupPath::Exr2 {
+            BTreeMap::new()
+        } else if request.settings.is_empty() {
+            // The run's power-on settings are the session default.
+            resolved
+                .configuration
+                .preset
+                .as_ref()
+                .and_then(|preset| preset.settings.as_ref())
+                .map(|settings| settings.requested.clone())
+                .unwrap_or_default()
+        } else {
+            request.settings.clone()
         },
-    )
-    .map_err(refuse)?;
+        clock_seconds_2000: request.clock_seconds_2000,
+        scene: request.scene.clone(),
+        access_point: request.access_point.clone().map(serde_json::Value::Object),
+        phone: request.phone.clone().map(serde_json::Value::Object),
+        lens: request.lens.clone(),
+    };
+    let mut camera = boot::open_request(resolved.clone(), boot_request.clone()).map_err(refuse)?;
+    let xp4_boot_request = camera.xp4_inputs().is_some().then_some(boot_request);
     camera
         .session
         .board
@@ -1281,6 +1318,7 @@ pub(crate) fn construct(
         rec_unobserved,
         holds_applied: false,
         request: opened_request,
+        xp4_boot_request,
     })
 }
 
