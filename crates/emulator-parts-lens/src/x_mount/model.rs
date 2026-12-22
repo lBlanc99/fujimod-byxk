@@ -497,9 +497,10 @@ impl Unit {
             let active = pins.active();
             let rings = Rings {
                 aperture: self.state.aperture_ring,
-                aperture_changed: self.state.aperture_ring_changed,
+                aperture_changed: self.state.aperture_ring_changed
+                    || (active && self.state.aperture_ring != 0),
                 zoom_step: self.state.zoom_step,
-                zoom_changed: self.state.zoom_ring_changed,
+                zoom_changed: self.state.zoom_ring_changed || (active && self.state.zoom_step != 0),
             };
             if active != self.state.pins.active() {
                 let epoch = self.state.epoch.wrapping_add(1);
