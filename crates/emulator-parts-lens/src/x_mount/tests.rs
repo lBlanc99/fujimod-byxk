@@ -668,6 +668,23 @@ fn aperture_ring_changes_raise_status_until_the_ring_is_read() {
     .unwrap();
     restored.restore_checkpoint(&saved).unwrap();
     assert_eq!(restored.aperture_ring(), 7);
+    // Powering the lens off (e.g. entering playback) and back on raises the
+    // aperture-ring status bit again so the body re-reads the manual stop.
+    port.tick(time + MS, off());
+    time += 2 * MS;
+    powered(&port, &mut time);
+    assert_eq!(
+        request(&mut port, family::STATUS, 0, &mut time).unwrap() & 0x10,
+        0x10
+    );
+    assert_eq!(
+        request(&mut port, family::APERTURE_RING, 0, &mut time).unwrap(),
+        7
+    );
+    assert_eq!(
+        request(&mut port, family::STATUS, 0, &mut time).unwrap() & 0x10,
+        0
+    );
 }
 
 #[test]
