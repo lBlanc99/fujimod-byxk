@@ -626,6 +626,8 @@ fn touch_profile() -> TouchProfile {
         contact_ids: [1, 2],
         input_ready_irq: 153,
         ticks_per_second: 1000,
+        width: None,
+        height: None,
     }
 }
 fn touch(m: &mut ByteI2c) -> &mut TouchChip {

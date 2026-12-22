@@ -433,6 +433,7 @@ type BlockDevice = (
     | BlockDeviceVariant97
     | BlockDeviceVariant98
     | BlockDeviceVariant99
+    | BlockDeviceVariant100
 )
 
 
@@ -458,6 +459,11 @@ class BlockDeviceVariant10(TypedDict, total=False):
     model: Required[Literal["control_bus"]]
     modes: Required[list[int]]
     offsets: Required[list[int]]
+
+
+class BlockDeviceVariant100(TypedDict, total=False):
+    basis: Required[str]
+    model: Required[Literal["register_storage"]]
 
 
 class BlockDeviceVariant11(TypedDict, total=False):
@@ -1066,12 +1072,12 @@ class BlockDeviceVariant97(TypedDict, total=False):
 
 class BlockDeviceVariant98(TypedDict, total=False):
     basis: Required[str]
-    model: Required[Literal["unmodeled_bus_drain"]]
+    model: Required[Literal["power_hold"]]
 
 
 class BlockDeviceVariant99(TypedDict, total=False):
     basis: Required[str]
-    model: Required[Literal["register_storage"]]
+    model: Required[Literal["unmodeled_bus_drain"]]
 
 
 class BlockFrameSource(TypedDict, total=False):
@@ -6197,8 +6203,17 @@ class ResetPowerRegisters(TypedDict, total=False):
     basis: Required[str]
     chip_select: Required[ResetSelect]
     inputs: Required[dict[str, int]]
+    power_switch: NotRequired[ResetPowerSwitch | None]
     rtc_basis: Required[str]
     rtc_ticks_per_second: Required[int]
+
+
+class ResetPowerSwitch(TypedDict, total=False):
+    basis: Required[str]
+    mask: Required[int]
+    off: Required[int]
+    on: Required[int]
+    register: Required[int]
 
 
 class ResetProcessedFrameInput(TypedDict, total=False):
@@ -6417,12 +6432,14 @@ class ResetTouchChipInput(TypedDict, total=False):
     basis: Required[str]
     contact_ids: Required[list[int]]
     heartbeat_register: Required[int]
+    height: NotRequired[int | None]
     input_ready_irq: Required[int]
     mode_register: Required[int]
     report_register: Required[int]
     restart_register: Required[int]
     restart_value: Required[int]
     ticks_per_second: Required[int]
+    width: NotRequired[int | None]
     writable_registers: Required[list[int]]
 
 
