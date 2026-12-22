@@ -1177,9 +1177,7 @@ impl Catalog {
                         row[flag] = json!(true);
                     }
                 }
-                if engine.as_str() == Some("resz")
-                    && fujimod_emulator_imaging::frame::still_path_real()
-                {
+                if engine.as_str() == Some("resz") {
                     row["compute"] = json!(true);
                     if develop {
                         row["lens_distortion"] = json!(true);
@@ -1922,10 +1920,12 @@ mod tests {
         assert_eq!(
             fields["countdown_dials"],
             json!([
-                {"name": "rear_command_dial", "channel": 2, "phase_ticks": 54000,
-                    "rest_phase": 0, "increase_counts_down": false},
-                {"name": "front_command_dial", "channel": 4, "phase_ticks": 54000,
-                    "rest_phase": 0, "increase_counts_down": true},
+                {"name": "rear_command_dial", "node": "countdown-dial-rear_command_dial",
+                    "channel": 2, "phase_ticks": 54000, "rest_phase": 0,
+                    "increase_counts_down": false},
+                {"name": "front_command_dial", "node": "countdown-dial-front_command_dial",
+                    "channel": 4, "phase_ticks": 54000, "rest_phase": 0,
+                    "increase_counts_down": true},
             ])
         );
     }
