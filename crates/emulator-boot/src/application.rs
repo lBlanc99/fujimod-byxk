@@ -1795,6 +1795,20 @@ fn second_slot(
         .get_mut(1)
         .ok_or_else(|| format!("body {body} has one SD card slot, not slot 2"))?;
     host["card_absent"] = json!(!card.present);
+    // Keep XP4's active-low slot-2 card-detect pad (port 10 bit 8) in sync
+    // with `card.present` so inserting or removing slot 2 matches the host.
+    if let Some(port10) = definition["gpio"]
+        .as_array()
+        .and_then(|ports| ports.get(10))
+        .and_then(Value::as_u64)
+    {
+        let updated = if card.present {
+            port10 & !(1 << 8)
+        } else {
+            port10 | (1 << 8)
+        };
+        definition["gpio"][10] = json!(updated);
+    }
     Ok(())
 }
 
@@ -1954,12 +1968,25 @@ mod tests {
 
     #[test]
     fn a_run_card_for_slot_two_fills_the_second_sd_host_only() {
-        let hosts = || json!({"sd_hosts": [{"card_absent": false}, {"card_absent": true}]});
+        let hosts = || {
+            json!({
+                "sd_hosts": [{"card_absent": false}, {"card_absent": true}],
+                "gpio": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256, 0, 0, 0, 0, 0]
+            })
+        };
         let mut filled = hosts();
         let card = crate::media::CardInsert::default();
         second_slot(&mut filled, "xt3", &card).unwrap();
         assert_eq!(filled["sd_hosts"][0], hosts()["sd_hosts"][0]);
         assert_eq!(filled["sd_hosts"][1], json!({"card_absent": false}));
+        assert_eq!(filled["gpio"][10], json!(0));
+        let absent = crate::media::CardInsert {
+            present: false,
+            ..Default::default()
+        };
+        second_slot(&mut filled, "xt3", &absent).unwrap();
+        assert_eq!(filled["sd_hosts"][1], json!({"card_absent": true}));
+        assert_eq!(filled["gpio"][10], json!(256));
         let mut one = json!({"sd_hosts": [{"card_absent": false}]});
         let error = second_slot(&mut one, "xe3", &card).unwrap_err();
         assert_eq!(error, "body xe3 has one SD card slot, not slot 2");
