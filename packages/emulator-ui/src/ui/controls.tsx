@@ -333,7 +333,8 @@ export class ControlSession {
       this.rotation = undefined;
       // A click without travel turns a positional dial one step, so a tap
       // moves it the way one detent would; dragging still sets any position.
-      if (tap && travelled < 4 && !ticks && this.step(id, 1)) this.detent.step(this.detentSounds[id]);
+      if (tap && travelled < 4 && !ticks && this.step(id, 1))
+        this.detent.step(this.detentSounds[id]);
       this.changed();
       values.style.transition = ticks
         ? 'background-position-x 140ms ease-out'

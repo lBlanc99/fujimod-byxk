@@ -753,15 +753,15 @@
               "5": 2,
               "6": 0
             },
+            "rtc_basis": "Explicit unset RTC: control32=0 (stopped), low/high seconds34/35=0. 10a3398 stops32, loads34/35, then starts32 with0x8000;10a3344 reads a stable low/high pair. After a guest start the counter advances from guest ticks at the declared54MHz timebase. Counter writes while running and unsupported alarm interrupts refuse; no software date globals are supplied.",
+            "rtc_ticks_per_second": 54000000,
             "power_switch": {
               "basis": "Power-controller input register 0 bit 10 is 0 when the X-T3 power switch is ON and 1 when OFF.",
+              "register": 0,
               "mask": 1024,
-              "off": 1024,
               "on": 0,
-              "register": 0
-            },
-            "rtc_basis": "Explicit unset RTC: control32=0 (stopped), low/high seconds34/35=0. 10a3398 stops32, loads34/35, then starts32 with0x8000;10a3344 reads a stable low/high pair. After a guest start the counter advances from guest ticks at the declared54MHz timebase. Counter writes while running and unsupported alarm interrupts refuse; no software date globals are supplied.",
-            "rtc_ticks_per_second": 54000000
+              "off": 1024
+            }
           }
         },
         "2": {
