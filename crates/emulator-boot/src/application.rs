@@ -1448,9 +1448,9 @@ fn xp4_session(
             .and_then(|arr| arr.get_mut(5))
             .and_then(Value::as_object_mut)
         {
-            for (index, chunk) in header.chunks_exact(2).enumerate() {
+            for (index, &chunk) in header.as_chunks::<2>().0.iter().enumerate() {
                 let key = (0x30 + index).to_string();
-                let word = u16::from_le_bytes([chunk[0], chunk[1]]);
+                let word = u16::from_le_bytes(chunk);
                 regs.insert(key, json!(word));
             }
         }
@@ -1758,9 +1758,9 @@ fn apply_xp4_rom_boot(
                 regs.insert(input.register.to_string(), json!(input.value));
             }
             if let Some(header) = card_profile_header {
-                for (index, chunk) in header.chunks_exact(2).enumerate() {
+                for (index, &chunk) in header.as_chunks::<2>().0.iter().enumerate() {
                     let key = (0x30 + index).to_string();
-                    let word = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    let word = u16::from_le_bytes(chunk);
                     regs.insert(key, json!(word));
                 }
             }

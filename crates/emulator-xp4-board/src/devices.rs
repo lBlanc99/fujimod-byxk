@@ -3465,6 +3465,7 @@ mod graph_tests {
                     channel: 2,
                     phase_ticks: 54_000,
                     rest_phase: 0,
+                    increase_counts_down: false,
                 }],
             )
             .unwrap();
