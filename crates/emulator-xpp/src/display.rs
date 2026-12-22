@@ -312,7 +312,6 @@ impl Output {
             hash: None,
             capture: Capture {
                 next: scanout.map_or(0, |s| s.period),
-                ..Capture::default()
             },
         })
     }
