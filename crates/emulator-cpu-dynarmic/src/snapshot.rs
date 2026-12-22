@@ -59,7 +59,7 @@ impl Saved {
                     .filter_map(|(slot, &value)| (value != 0).then_some((slot as u16, value)))
                     .collect(),
                 cache_ids,
-                irq: core.irq.get(),
+                irq: core.shared.irq.get(),
                 rprofile: core
                     .shared
                     .rprofile
@@ -122,7 +122,7 @@ impl Saved {
         }
         *core.banks.borrow_mut() = state.banks.clone();
         core.shared.fpexc.set(state.fpexc);
-        core.irq.set(state.irq);
+        core.shared.irq.set(state.irq);
         let [irq, undefined, data_abort, prefetch_abort] = state.exception_entries;
         core.exception_entries.set(armv7a::Entries {
             irq,

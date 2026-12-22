@@ -460,7 +460,6 @@ struct DynarmicInstance {
     uint32_t translation_context = 0;
     uint32_t exclusive_result = 0;
     bool exclusive_replay = false;
-    bool irq_pending = false;
 
     ~DynarmicInstance() {
         jit.reset();
@@ -575,10 +574,10 @@ void UserCallbacksImpl::ExecuteMsrCpsrC(std::uint64_t ctx, std::uint64_t rm_val,
     const uint32_t next_cpsr = (cpsr & ~0x1c0u) | (val & 0x1c0u);
     if (next_cpsr != cpsr) {
         self->instance->jit->SetCpsr(next_cpsr);
-        if ((cpsr & 0x80u) != 0 && (next_cpsr & 0x80u) == 0 && self->instance->irq_pending) {
-            self->instance->exit_reason = DYNARMIC_EXIT_REASON_INTERRUPT_RECHECK;
-            self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
-        }
+    }
+    if ((next_cpsr & 0x80u) == 0 && self->callbacks.irq_pending(self->callbacks.user_data)) {
+        self->instance->exit_reason = DYNARMIC_EXIT_REASON_INTERRUPT_RECHECK;
+        self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
     }
 }
 
@@ -589,7 +588,7 @@ void UserCallbacksImpl::ExecuteCpsie(std::uint64_t ctx, std::uint64_t flags, std
     if (next_cpsr != cpsr) {
         self->instance->jit->SetCpsr(next_cpsr);
     }
-    if ((next_cpsr & 0x80u) == 0 && self->instance->irq_pending) {
+    if ((next_cpsr & 0x80u) == 0 && self->callbacks.irq_pending(self->callbacks.user_data)) {
         self->instance->exit_reason = DYNARMIC_EXIT_REASON_INTERRUPT_RECHECK;
         self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
     }
@@ -630,12 +629,14 @@ void UserCallbacksImpl::ExecuteWfe(std::uint64_t ctx, std::uint64_t, std::uint64
 
 void UserCallbacksImpl::ExecuteFpexc(std::uint64_t ctx, std::uint64_t word, std::uint64_t val) {
     const auto* self = reinterpret_cast<UserCallbacksImpl*>(ctx);
-    uint32_t out = 0;
+    const uint32_t orig_rd = static_cast<uint32_t>(val);
+    uint32_t out = orig_rd;
     if (!self->callbacks.fpexc_fast(
             self->callbacks.user_data,
             static_cast<uint32_t>(word),
-            static_cast<uint32_t>(val),
+            orig_rd,
             &out)) {
+        self->instance->exclusive_result = orig_rd;
         self->instance->exclusive_replay = true;
         self->instance->exit_reason = DYNARMIC_EXIT_REASON_REPLAY;
         self->instance->jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
@@ -1006,7 +1007,7 @@ bool UserCallbacksImpl::PreCodeReadHook(bool thumb, VAddr pc, IREmitter& ir) {
             ir.CallHostFunction(&UserCallbacksImpl::ExecuteFpexc,
                 ir.Imm64(reinterpret_cast<uintptr_t>(this)),
                 ir.Imm64(*word),
-                is_read ? ir.Imm64(0) : ir.ZeroExtendWordToLong(ir.GetRegister(rd)));
+                ir.ZeroExtendWordToLong(ir.GetRegister(rd)));
             if (is_read) {
                 ir.SetRegister(rd, ir.LoadHostU32(&instance->exclusive_result));
             }
@@ -1269,12 +1270,6 @@ void dynarmic_set_check_cycle_budget(DynarmicInstance* inst, bool enabled) {
     inst->jit->ObserveStores(inst->observe_stores);
     inst->jit->SetStoreGuard(inst->store_guard);
 #endif
-}
-
-void dynarmic_set_irq_pending(DynarmicInstance* inst, bool pending) {
-    if (inst) {
-        inst->irq_pending = pending;
-    }
 }
 
 void dynarmic_destroy(DynarmicInstance* inst) {

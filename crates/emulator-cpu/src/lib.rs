@@ -618,6 +618,10 @@ impl InterruptPins {
         (bits & 1 != 0, bits & 2 != 0)
     }
 
+    pub fn levels_ptr(&self) -> *const AtomicU32 {
+        &self.levels
+    }
+
     pub fn publish(&self, irq: bool, fiq: bool) {
         let bits = u32::from(irq) | (u32::from(fiq) << 1);
         if let Some(signal) = self.exit.get() {

@@ -19,7 +19,7 @@ impl Core {
             || self.shared.parallel_ram.get()
             || cpsr & 31 == 0x10
             || cpsr & 0x0700_fe20 != 0
-            || self.irq.get() && cpsr & (1 << 7) == 0
+            || self.shared.irq.get() && cpsr & (1 << 7) == 0
             || pc > u32::MAX - 11
             || self.loop_observed(pc.into(), u64::from(pc) + 11)
         {
