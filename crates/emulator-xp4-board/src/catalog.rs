@@ -1177,9 +1177,13 @@ impl Catalog {
                         row[flag] = json!(true);
                     }
                 }
-                if develop && engine.as_str() == Some("resz") {
+                if engine.as_str() == Some("resz")
+                    && fujimod_emulator_imaging::frame::still_path_real()
+                {
                     row["compute"] = json!(true);
-                    row["lens_distortion"] = json!(true);
+                    if develop {
+                        row["lens_distortion"] = json!(true);
+                    }
                 }
                 Ok(row)
             })
