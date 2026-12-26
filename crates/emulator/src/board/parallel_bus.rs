@@ -10,7 +10,9 @@ use fujimod_emulator_cpu::{
 };
 use fujimod_emulator_cpu_unicorn::memory::{ExclusiveWindow, SharedMemory};
 use fujimod_emulator_devices::{
-    BusView, Cx, Device, Host, PostedWrite, Record, gic::InterruptController, graph::Mapping,
+    BusView, Cx, Device, Host, PostedWrite, Record,
+    gic::InterruptController,
+    graph::Mapping,
     graphics::scanout::{Frame, ScanoutDemand},
 };
 use std::collections::HashMap;
