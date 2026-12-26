@@ -3,6 +3,7 @@ pub mod calls;
 mod execution_metrics;
 pub mod ranges;
 use super::{Board, State, factory::MemoryMap, scalar};
+pub(super) use execution_metrics::OrderedSlices;
 pub use execution_metrics::{
     PublishedFastReadMappingKey, RegisterAccessKey, RegisterAccessSnapshot, RegisterAccessTotals,
 };

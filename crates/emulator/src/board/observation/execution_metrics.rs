@@ -2,7 +2,7 @@
 use super::super::Board;
 use fujimod_emulator_cpu::Model;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct RegisterAccessKey {
@@ -31,8 +31,54 @@ pub struct RegisterAccessSnapshot {
     pub published_fast_read_hits: BTreeMap<PublishedFastReadMappingKey, u64>,
 }
 
+/// A processor's ordered slices outside interactive windows, and the host time
+/// from preparing each to its end.
+///
+/// A slice can be shorter than reading the host clock, so only the first
+/// `EXACT` slices are all measured, each counting for itself: a short run has
+/// no estimate in it, and the slow first slices (translation, cold caches) are
+/// not scaled. After them one slice in `SAMPLED` is measured and counts for
+/// that many.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::board) struct OrderedSlices {
+    pub slices: u64,
+    pub measured: u64,
+    pub host_ns: u128,
+}
+
+impl OrderedSlices {
+    /// A prime, so slices that come in a fixed rotation are all measured in
+    /// turn.
+    const SAMPLED: u64 = 61;
+    /// Long enough that the last sample, which counts for slices that may
+    /// not have run yet, is at most about a tenth of the slices.
+    const EXACT: u64 = 10 * Self::SAMPLED;
+
+    /// Whether the next slice is to be measured.
+    pub fn measures_next(&self) -> bool {
+        self.slices < Self::EXACT || self.slices.is_multiple_of(Self::SAMPLED)
+    }
+    /// The next slice ended, after `elapsed` if it was measured.
+    pub fn completed(&mut self, elapsed: Option<Duration>) {
+        if let Some(elapsed) = elapsed {
+            let slices = if self.slices < Self::EXACT {
+                1
+            } else {
+                Self::SAMPLED
+            };
+            self.measured += 1;
+            self.host_ns += elapsed.as_nanos() * u128::from(slices);
+        }
+        self.slices += 1;
+    }
+}
+
 impl Board {
     /// Cumulative execution observations, separate from modeled board state.
+    ///
+    /// In `ordered_slices_by_core`, `host_duration_ns` covers all `slices` but
+    /// is estimated from the `measured_slices` among them (`OrderedSlices`),
+    /// and is null while there are none.
     pub fn execution_metrics(&self) -> Value {
         let state = self.state.borrow();
         let cortex_m4_by_core = self
@@ -78,8 +124,13 @@ impl Board {
             .borrow()
             .iter()
             .enumerate()
-            .map(|(core, &(slices, ns))| {
-                json!({"core": core, "slices": slices, "host_duration_ns": ns})
+            .map(|(core, row)| {
+                json!({
+                    "core": core,
+                    "slices": row.slices,
+                    "measured_slices": row.measured,
+                    "host_duration_ns": (row.measured != 0).then_some(row.host_ns),
+                })
             })
             .collect::<Vec<_>>();
         json!({

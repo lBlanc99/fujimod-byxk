@@ -506,8 +506,8 @@ struct Outcome {
     /// The ticks of the reads that settled a reset: the bus answers the
     /// others without the model's `read`.
     settled: Vec<u64>,
-    /// Device accesses of processor 0, with those left out while it was held.
-    accesses: u64,
+    /// The published device accesses of every processor.
+    accesses: Vec<u64>,
     /// Reads left out while processor 0 was held.
     left_out: u64,
 }
@@ -532,7 +532,7 @@ fn run_reset(length: u64, writer: &[u32], quantum: usize, ticks: &[u64], enabled
         registers,
         state: board.complete_state().unwrap(),
         settled,
-        accesses: board.mmio_callback_counts.borrow()[0] + left_out,
+        accesses: board.mmio_trap_callback_counts(),
         left_out,
     }
 }
@@ -565,13 +565,86 @@ fn a_poll_held_beside_running_peers_changes_nothing_but_the_reads_made() {
             assert_eq!(plain.left_out, 0, "{at}");
             assert!(plain.settled.len() >= 9, "{at}: {:?}", plain.settled);
             assert!(
-                held.left_out > plain.accesses / 5,
+                held.left_out > plain.accesses[0] / 5,
                 "{at}: left out {} of {}",
                 held.left_out,
-                plain.accesses
+                plain.accesses[0]
             );
         }
     }
+}
+
+/// The reads that were made are still told apart from those left out.
+#[test]
+fn the_access_count_of_a_held_poll_is_the_reads_made_and_those_left_out() {
+    let (mut board, _) = reset_board(1500, &[0x1400_0000]); // b .
+    let histogram = access_histogram::new_for_test();
+    board.access_histogram = Some(histogram.clone());
+    board.state.borrow_mut().access_histogram = Some(histogram);
+    board.set_poll_loops(true);
+    board.run_until(20_000, 100).unwrap();
+    let made: u64 = board
+        .register_access_snapshot()
+        .unwrap()
+        .totals
+        .iter()
+        .filter(|(key, _)| key.core == 0)
+        .map(|(_, totals)| totals.calls)
+        .sum();
+    let held = board.loop_statistics().unwrap()[0]["loop_spin_left_out_reads"]
+        .as_u64()
+        .unwrap();
+    let fast_forwarded = board.state.borrow().polls.reads[0];
+    assert!(held > made, "left out {held}, made {made}");
+    assert_eq!(
+        board.mmio_trap_callback_counts()[0],
+        made + held + fast_forwarded
+    );
+}
+
+/// Every slice of a short run is measured, then one in 61; a processor that
+/// ran none has no host time.
+#[test]
+fn ordered_slices_publish_how_many_were_measured() {
+    let (mut board, _) = reset_board(1500, &[0x1400_0000]); // b .
+    board.set_poll_loops(false);
+    let mut row = |tick, core: usize| {
+        board.run_until(tick, 7).unwrap();
+        board.execution_metrics()["ordered_slices_by_core"][core].clone()
+    };
+    let short = row(700, 0);
+    assert!(short["slices"].as_u64().unwrap() > 60, "{short}");
+    assert_eq!(short["measured_slices"], short["slices"]);
+    assert!(short["host_duration_ns"].as_u64().unwrap() > 0, "{short}");
+    let long = row(20_000, 0);
+    let slices = long["slices"].as_u64().unwrap();
+    assert!(slices > 1000, "{long}");
+    assert_eq!(long["measured_slices"], 610 + (slices - 610).div_ceil(61));
+    let parked = row(20_000, 3);
+    assert_eq!(
+        parked,
+        json!({"core": 3, "slices": 0, "measured_slices": 0, "host_duration_ns": null})
+    );
+}
+
+/// A slow first slice counts once, in a short run and in a long one.
+#[test]
+fn a_cold_first_slice_is_not_scaled() {
+    use std::time::Duration;
+    let mut slices = observation::OrderedSlices::default();
+    let mut run = |until: u64| {
+        while slices.slices < until {
+            let length = if slices.slices == 0 { 1_000_000 } else { 1 };
+            let elapsed = slices
+                .measures_next()
+                .then(|| Duration::from_micros(length));
+            slices.completed(elapsed);
+        }
+        (slices.measured, slices.host_ns)
+    };
+    assert_eq!(run(1), (1, 1_000_000_000));
+    assert_eq!(run(100), (100, 1_000_099_000));
+    assert_eq!(run(61_000), (610 + 990, 1_060_999_000));
 }
 
 /// A peer rewrites the loop's branch while the processor is held in it. The

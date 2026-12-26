@@ -507,6 +507,10 @@ impl State {
         self.account_held(core, entries)?;
         self.left_out_reads(address, size, count);
         self.spins.count(core, "loop_spin_left_out_reads", count);
+        // They count as serviced, as those of a poll loop fast-forward do.
+        if let Some(accesses) = self.mmio_callback_counts.borrow_mut().get_mut(core) {
+            *accesses = accesses.saturating_add(count);
+        }
         if runs {
             self.spin_resume(cpu, core)?;
             return Ok(Turn::Run(left - entries));

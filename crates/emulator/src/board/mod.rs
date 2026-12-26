@@ -105,9 +105,6 @@ fn observes_every_instruction(cpu: &dyn Cpu) -> bool {
         && features.instruction_progress
         && features.tighten_instruction_limit)
 }
-/// One ordered slice in this many has its host time measured. It is a prime,
-/// so slices that come in a fixed rotation are all measured in turn.
-const TIMED_SLICES: u64 = 61;
 fn mprofile_batches(cpu: &dyn Cpu) -> bool {
     cpu.model() == Model::CortexM4 && !observes_every_instruction(cpu)
 }
@@ -376,6 +373,8 @@ struct State {
     polls: poll_loops::Polls,
     // Host-only: AArch64 processors held in a proven RAM spin.
     spins: spin_wait::Spins,
+    // Host-only: `Board::mmio_callback_counts`.
+    mmio_callback_counts: Rc<RefCell<Vec<u64>>>,
     // Host-only: lets an instruction observer skip interrupt bookkeeping
     // that provably has nothing to do.
     settled: Settled,
@@ -667,16 +666,14 @@ pub struct Board {
     mmio: Vec<(usize, u64, usize, u64)>,
     /// Atomic fast-read descriptors installed directly on Cortex-M4 MMIO maps.
     m4_engine_reads: Vec<fujimod_emulator_cpu::FastMmioRead>,
+    /// Per processor: see `mmio_trap_callback_counts`.
     mmio_callback_counts: Rc<RefCell<Vec<u64>>>,
     parallel_window_ticks: Option<windows::WindowTicks>,
     #[cfg(not(target_os = "emscripten"))]
     window_services: std::sync::Arc<parallel_bus::WindowServices>,
     interactive_windows: Cell<u64>,
     interactive_host_duration_ns: Cell<u128>,
-    /// Per processor: ordered slices outside interactive windows and the
-    /// host time from preparing each to its end, estimated from one slice in
-    /// `TIMED_SLICES`: a slice can be shorter than reading the host clock.
-    ordered_slices: RefCell<Vec<(u64, u128)>>,
+    ordered_slices: RefCell<Vec<observation::OrderedSlices>>,
     next_core: Cell<usize>,
     slice_left: Cell<usize>,
     quantum: Cell<Option<usize>>,
@@ -1166,6 +1163,7 @@ impl Board {
             run_entries: vec![0; n],
             polls: poll_loops::Polls::new(n),
             spins: spin_wait::Spins::new(n),
+            mmio_callback_counts: mmio_callback_counts.clone(),
             settled: Settled::new(),
             active_slice: None,
             parallel: None,
@@ -1224,7 +1222,7 @@ impl Board {
             #[cfg(not(target_os = "emscripten"))]
             window_services: Default::default(),
             interactive_windows: Cell::new(0),
-            ordered_slices: RefCell::new(vec![(0, 0); n]),
+            ordered_slices: RefCell::new(vec![Default::default(); n]),
             interactive_host_duration_ns: Cell::new(0),
             next_core: Cell::new(0),
             slice_left: Cell::new(0),
@@ -1361,7 +1359,11 @@ impl Board {
         let state = self.state.borrow();
         state.instructions == state.epoch_instructions
     }
-    /// Serviced board MMIO callbacks, indexed by processor.
+    /// Device accesses the board serviced, indexed by processor. A read that
+    /// a shortcut left out (a poll loop fast-forward, a processor held in a
+    /// poll, a projected read) counts as serviced, so the number does not
+    /// depend on the shortcuts taken. `register_access_snapshot` counts only
+    /// the accesses that were made.
     pub fn mmio_trap_callback_counts(&self) -> Vec<u64> {
         self.mmio_callback_counts.borrow().clone()
     }
@@ -2571,9 +2573,7 @@ impl Board {
                     continue;
                 }
             };
-            let timed = self.ordered_slices.borrow()[core]
-                .0
-                .is_multiple_of(TIMED_SLICES);
+            let timed = self.ordered_slices.borrow()[core].measures_next();
             let slice_started = timed.then(std::time::Instant::now);
             s.accounted[core] = 0;
             if self.cpus[core].model() == fujimod_emulator_cpu::Model::CortexM4
@@ -2896,10 +2896,7 @@ impl Board {
             self.slice_left
                 .set(slice.room(s.instructions[core]) as usize);
             if let Some(row) = self.ordered_slices.borrow_mut().get_mut(core) {
-                row.0 += 1;
-                if let Some(started) = slice_started {
-                    row.1 += started.elapsed().as_nanos() * u128::from(TIMED_SLICES);
-                }
+                row.completed(slice_started.map(|started| started.elapsed()));
             }
             completed_slice = None;
             if self.slice_left.get() == 0 || s.waiting[core] || !s.released[core] {
