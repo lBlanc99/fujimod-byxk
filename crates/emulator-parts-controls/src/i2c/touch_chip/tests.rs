@@ -45,6 +45,8 @@ fn chip() -> TouchChip {
         restart_value: 0xc1,
         writable_registers: writable,
         contact_ids: [1, 2],
+        width: None,
+        height: None,
         input_ready_irq: 153,
         ticks_per_second: 1000,
     })

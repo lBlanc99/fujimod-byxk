@@ -642,11 +642,11 @@ impl Viewer {
             Ok(None) => return,
             Err(err) => {
                 static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-                if let Ok(mut guard) = LAST.lock() {
-                    if guard.as_deref() != Some(err.as_str()) {
-                        eprintln!("[emulator-gui] catalog error: {err}");
-                        *guard = Some(err);
-                    }
+                if let Ok(mut guard) = LAST.lock()
+                    && guard.as_deref() != Some(err.as_str())
+                {
+                    eprintln!("[emulator-gui] catalog error: {err}");
+                    *guard = Some(err);
                 }
                 return;
             }
@@ -895,10 +895,7 @@ impl Viewer {
             .as_ref()
             .map(|frame| (frame.output, frame.width, frame.height))
             .unwrap_or((0, 720, 480));
-        let mut black = vec![0u8; (width as usize) * (height as usize) * 4];
-        for px in black.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
+        let black = [0, 0, 0, 255].repeat((width as usize) * (height as usize));
         let blank = Frame {
             output,
             sequence: 0,
