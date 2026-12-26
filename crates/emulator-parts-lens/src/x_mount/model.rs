@@ -27,7 +27,13 @@ pub mod family {
     /// Zoom state: the zoom ring's step and its fraction, zero because the
     /// ring rests on a step, in the layout the body decodes
     /// ([`super::ZoomStateLayout`]). STATUS bit 0x20 says the ring moved.
+    /// [`ZOOM_PULSE`] in the request asks for the zoom drive's position instead.
     pub const ZOOM_STATE: u16 = 0x24;
+    /// ZOOM_STATE request bit: answer with the position of a power zoom lens's
+    /// zoom drive, a signed 15-bit pulse count (bit 15 of the reply is an error).
+    /// The X-S20 3.30 names it the zoom pulse and asks only a lens whose class
+    /// code has `P` as its third letter (0x01534dd4, 0x0156ea90).
+    pub const ZOOM_PULSE: u16 = 0x8000;
     pub const DETAIL_STATUS: u16 = 0x26;
     pub const APERTURE_RING: u16 = 0x30;
     pub const FOCUS_RING: u16 = 0x32;
@@ -599,6 +605,28 @@ impl Unit {
             .find(|reply| reply.family == family)
             .map(|reply| reply.payload)
     }
+    /// The zoom drive's position. A lens with one zoom step has no zoom travel
+    /// and stays at 0; no description gives the pulse count of a zoom step, so
+    /// a lens with more of them does not know it.
+    fn zoom_pulse(&mut self, payload: u16) -> Result<u16, String> {
+        if self.spec.zoom_steps() == 1 {
+            return Ok(0);
+        }
+        self.unmodeled(ZOOM_STATE, payload)
+    }
+    /// Refuse a request the lens does not model; discovery mode answers 0.
+    fn unmodeled(&mut self, family: u16, payload: u16) -> Result<u16, String> {
+        if !self.discovery {
+            return Err(format!(
+                "X-mount lens {} does not model request family {family:#05x} payload {payload:#06x}",
+                self.spec.name
+            ));
+        }
+        self.log_once(family as u32, || {
+            format!("discovery: request family {family:#05x} payload {payload:#06x} answered 0")
+        });
+        Ok(0)
+    }
     fn respond(&mut self, family: u16, payload: u16, now: u64) -> Result<Option<u16>, String> {
         if family == 0 {
             return Ok(None);
@@ -624,6 +652,14 @@ impl Unit {
                     ApertureStateLayout::DriveField => index << 6,
                     ApertureStateLayout::StopByte => index << 8,
                 }
+            }
+            // An X-Processor 4 body, which declares the other layout, is not
+            // known to send this request or to leave it out.
+            ZOOM_STATE
+                if payload & ZOOM_PULSE != 0
+                    && self.zoom_state == ZoomStateLayout::StepHighByte =>
+            {
+                self.zoom_pulse(payload)?
             }
             ZOOM_STATE => {
                 self.state.zoom_ring_changed = false;
@@ -729,21 +765,7 @@ impl Unit {
                 }
                 self.declared(f).unwrap()
             }
-            _ => {
-                if self.discovery {
-                    self.log_once(family as u32, || {
-                        format!(
-                            "discovery: request family {family:#05x} payload {payload:#06x} answered 0"
-                        )
-                    });
-                    0
-                } else {
-                    return Err(format!(
-                        "X-mount lens {} does not model request family {family:#05x} payload {payload:#06x}",
-                        self.spec.name
-                    ));
-                }
-            }
+            _ => self.unmodeled(family, payload)?,
         }))
     }
     fn deliver(&mut self, received: u32, ack: u32, now: u64) -> Result<(), String> {

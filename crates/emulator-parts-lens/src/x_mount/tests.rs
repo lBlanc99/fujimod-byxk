@@ -1497,11 +1497,8 @@ fn a_captured_lens_holds_the_35mm_equivalent_table_the_generator_writes() {
 
 #[test]
 fn zoom_state_answers_the_zoom_ring_step_in_the_low_byte() {
-    // XP5 and XP4 bodies load the reply payload as a little-endian halfword:
-    // X-M5 1.30 0x01685c48 takes the aperture stop from its high byte (reply
-    // +5) and the fraction from its low byte (+4). The zoom getter takes the
-    // integer step from +4 and the signed fraction from +5, so the step is the
-    // low byte and the fraction, zero on a resting ring, the high byte.
+    // The layout the X-Processor 4 connector declares: the step in the low byte
+    // and the fraction, zero on a resting ring, in the high byte.
     let mut time = 0;
     let mut port = started(&mut time);
     time = 22 * MS;
@@ -1552,6 +1549,68 @@ fn zoom_state_uses_the_body_declared_layout() {
             "{layout:?}"
         );
     }
+}
+
+#[test]
+fn the_zoom_pulse_request_is_not_answered_with_the_zoom_step() {
+    // X-Processor 5 bodies send ZOOM_STATE with payload 0x0001 for the step and
+    // 0x8001 for the zoom drive's position (X-S20 3.30 0x013f5cec, 0x013f5d30).
+    let port = |name: &str, layout, time: &mut u64| {
+        let port = started_with(
+            Port::with_timing(
+                Spec::preset(name).unwrap(),
+                timing(),
+                ApertureStateLayout::StopByte,
+                layout,
+                TPS,
+            )
+            .unwrap(),
+            time,
+        );
+        *time = 22 * MS;
+        port
+    };
+    let mut time = 0;
+    let mut zoom = port("xf18-55", ZoomStateLayout::StepHighByte, &mut time);
+    zoom.set_zoom_step(5).unwrap();
+    assert_eq!(
+        request(&mut zoom, family::ZOOM_STATE, 0x0001, &mut time).unwrap(),
+        5 << 8
+    );
+    let error = request(&mut zoom, family::ZOOM_STATE, 0x8001, &mut time).unwrap_err();
+    assert!(
+        error.contains("does not model request family 0x024 payload 0x8001"),
+        "{error}"
+    );
+    // In discovery mode it is answered and logged like any unmodeled request,
+    // and leaves the ring's changed flag for the step request.
+    let mut time = 0;
+    let mut zoom = port("xf18-55", ZoomStateLayout::StepHighByte, &mut time);
+    zoom.set_discovery(true);
+    zoom.set_zoom_step(5).unwrap();
+    assert_eq!(
+        request(&mut zoom, family::ZOOM_STATE, 0x8001, &mut time).unwrap(),
+        0
+    );
+    assert_eq!(
+        request(&mut zoom, family::STATUS, 0, &mut time).unwrap() & 0x20,
+        0x20
+    );
+    // A prime has no zoom travel: its position stays 0.
+    let mut time = 0;
+    let mut prime = port("prime", ZoomStateLayout::StepHighByte, &mut time);
+    assert_eq!(
+        request(&mut prime, family::ZOOM_STATE, 0x8001, &mut time).unwrap(),
+        0
+    );
+    // The X-Processor 4 layout keeps answering with the step.
+    let mut time = 0;
+    let mut zoom = port("xf18-55", ZoomStateLayout::StepLowByte, &mut time);
+    zoom.set_zoom_step(5).unwrap();
+    assert_eq!(
+        request(&mut zoom, family::ZOOM_STATE, 0x8001, &mut time).unwrap(),
+        5
+    );
 }
 
 #[test]
