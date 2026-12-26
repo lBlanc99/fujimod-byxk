@@ -239,14 +239,14 @@ fn launch_camera(request: LaunchRequest) -> Result<(LaunchedCamera, Running), St
                                 let p = entry.path();
                                 if p.is_dir() {
                                     collect_sd_files(root, &p, out);
-                                } else if p.is_file() {
-                                    if let Ok(rel) = p.strip_prefix(root) {
-                                        let name = rel.to_string_lossy().replace('\\', "/");
-                                        out.push((
-                                            name,
-                                            fujimod_emulator_boot::media::CardFile::Path(p),
-                                        ));
-                                    }
+                                } else if p.is_file()
+                                    && let Ok(rel) = p.strip_prefix(root)
+                                {
+                                    let name = rel.to_string_lossy().replace('\\', "/");
+                                    out.push((
+                                        name,
+                                        fujimod_emulator_boot::media::CardFile::Path(p),
+                                    ));
                                 }
                             }
                         }
@@ -303,19 +303,25 @@ fn launch_camera(request: LaunchRequest) -> Result<(LaunchedCamera, Running), St
                     let boot_request = boot_request.clone();
                     move |previous: Option<&fujimod_emulator_boot::Camera>| -> Result<fujimod_emulator_boot::Camera, String> {
                         let mut req = boot_request.clone();
-                        if let Some(prev) = previous {
-                            if prev.xp4_inputs().is_some() {
-                                match prev.xp4_nor_medium() {
-                                    Ok(nor) => req.nor = Some(nor),
-                                    Err(err) => log_session(format!("power_cycle: nor_medium failed: {err}")),
+                        if let Some(prev) = previous
+                            && prev.xp4_inputs().is_some()
+                        {
+                            match prev.xp4_nor_medium() {
+                                Ok(nor) => req.nor = Some(nor),
+                                Err(err) => {
+                                    log_session(format!("power_cycle: nor_medium failed: {err}"))
                                 }
-                                match prev.xp4_profile_header() {
-                                    Ok(header) => req.profile_header = header,
-                                    Err(err) => log_session(format!("power_cycle: profile_header failed: {err}")),
-                                }
-                                match prev.xp4_card_medium() {
-                                    Ok(card) => req.card_medium = Some(card),
-                                    Err(err) => log_session(format!("power_cycle: card_medium failed: {err}")),
+                            }
+                            match prev.xp4_profile_header() {
+                                Ok(header) => req.profile_header = header,
+                                Err(err) => log_session(format!(
+                                    "power_cycle: profile_header failed: {err}"
+                                )),
+                            }
+                            match prev.xp4_card_medium() {
+                                Ok(card) => req.card_medium = Some(card),
+                                Err(err) => {
+                                    log_session(format!("power_cycle: card_medium failed: {err}"))
                                 }
                             }
                         }
