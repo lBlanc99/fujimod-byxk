@@ -226,6 +226,26 @@ fn the_serial_controller_carries_lens_frames_and_checkpoints() {
     device.restore_checkpoint(&saved).unwrap();
     let again = spi(&mut device, &mut host, &mut now, &[0, 0, 0, 0]);
     assert_eq!(again, reply);
+    // The body takes the zoom step from the reply's high byte, the fraction from the low one.
+    device
+        .lens_zoom_ring_mut()
+        .unwrap()
+        .set_zoom_step(5)
+        .unwrap();
+    now += 25 * MS;
+    advance(&mut device, &mut host, now);
+    spi(
+        &mut device,
+        &mut host,
+        &mut now,
+        &encode(0, family::ZOOM_STATE, false),
+    );
+    spi(&mut device, &mut host, &mut now, &encode(0x0800, 0, true));
+    assert_eq!(
+        spi(&mut device, &mut host, &mut now, &[0, 0, 0, 0]),
+        encode(0x0500, family::ZOOM_STATE, false),
+        "zoom step 5"
+    );
     // A run with another lens refuses the checkpoint.
     let other = connector(Pins::shared(), "prime");
     assert!(other.validate_checkpoint(&saved).is_err());

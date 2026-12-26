@@ -146,12 +146,14 @@ pub fn build_lens(
         busy_ticks: ticks(busy_us)?,
         operation_ticks: ticks(options.operation_us)?,
     };
-    // X-M5 1.30 0x01685c48 and X-T5 4.31 read the stop from the reply's high byte.
+    // X-M5 1.30 0x01685c48 and X-T5 4.31 read the stop from the reply's high byte. The
+    // zoom step is there too: X-S20 3.30 0x013ea770 (message 0x18ea) and the same decoder
+    // of the X-T5 4.31, X-E5 1.12 and X-H2 5.30.
     Ok(Some(Port::with_timing(
         spec,
         timing,
         ApertureStateLayout::StopByte,
-        ZoomStateLayout::StepLowByte,
+        ZoomStateLayout::StepHighByte,
         ticks_per_second,
     )?))
 }

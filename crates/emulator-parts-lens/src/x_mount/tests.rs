@@ -1526,9 +1526,8 @@ fn zoom_state_answers_the_zoom_ring_step_in_the_low_byte() {
 
 #[test]
 fn zoom_state_uses_the_body_declared_layout() {
-    // XP5 and XP4 bodies take the step from the reply's low byte; the X-E2S
-    // 1.11 takes it from the high byte and keeps step 0 when the step is in
-    // the low byte.
+    // XP5 bodies and the X-E2S 1.11 take the step from the reply's high byte;
+    // the X-E2S keeps step 0 when the step is in the low byte.
     for (layout, expected) in [
         (ZoomStateLayout::StepLowByte, 5),
         (ZoomStateLayout::StepHighByte, 5 << 8),

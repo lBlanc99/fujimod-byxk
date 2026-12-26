@@ -1055,12 +1055,14 @@ pub enum ApertureStateLayout {
 /// aperture layout, it is the host's declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoomStateLayout {
-    /// The step in the low byte, the signed fraction in the high byte.
-    /// X-Processor 5 and 4 bodies load the reply as a little-endian halfword,
-    /// and their zoom getter takes the step from reply +4 and the fraction
-    /// from +5.
+    /// The step in the low byte, the signed fraction in the high byte. The
+    /// X-Processor 4 connector declares it; no X-Processor 4 decoder of the
+    /// reply has been read.
     StepLowByte,
-    /// The step in the high byte, the fraction in the low byte. The X-E2S 1.11
+    /// The step in the high byte, the fraction in the low byte. X-Processor 5
+    /// bodies split the reply that way before their zoom getter reads it:
+    /// X-S20 3.30 0x013ea770 passes on bits 8 to 14, then the low byte, and
+    /// bit 15 as an error. The X-E2S 1.11
     /// keeps zoom step 0 when the step is in the low byte and takes the
     /// step from the high byte (with an XF16-80mm, step 15 gives its 120 mm
     /// equivalent focal length).
