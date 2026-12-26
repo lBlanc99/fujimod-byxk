@@ -1951,6 +1951,13 @@ fn catalog_lenses_load_and_invented_records_match_the_generator() {
         seen += 1;
         let loaded = Spec::load(&directory).unwrap();
         if description.source == Source::Invented {
+            let class = &description.identity.as_ref().unwrap().class_code;
+            let kind = if description.optics.focal_mm[0] == description.optics.focal_mm[1] {
+                'S'
+            } else {
+                'Z'
+            };
+            assert_eq!(class.chars().nth(2), Some(kind), "{}", description.id);
             let (identification, extended, catalogs) = records::generate(
                 description.identity.as_ref().unwrap(),
                 &description.optics,

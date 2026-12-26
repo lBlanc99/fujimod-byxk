@@ -53,7 +53,7 @@ fn xe2s_boot_panel_turns_the_mounted_lens_aperture_ring() {
             "timing": {"startup_us": 100, "busy_us": 100, "operation_us": 100},
             "identity": {
                 "model_code": "TEST0001",
-                "class_code": "XLPSA001",
+                "class_code": "XLSSA001",
                 "serial": "TEST000001",
                 "zoom_steps": 1
             }

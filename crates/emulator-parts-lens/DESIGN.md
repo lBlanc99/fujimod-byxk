@@ -95,6 +95,8 @@ A captured lens (`"source": "captured"`) carries its real record files. An
 invented lens (`"source": "invented"`) adds `identity` (model code, class
 code, serial) and its record files are generated from `identity` and
 `optics` as `*.generated.bin.zst`. One schema in `catalog/schemas` covers both.
+The class code's third letter is the lens kind: `S` a prime, `Z` a zoom, `P` a
+power zoom, which bodies drive through its zoom motor.
 
 ## Choosing a lens
 
